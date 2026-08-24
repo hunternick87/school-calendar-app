@@ -1823,23 +1823,22 @@ function PeoplePanel({ schedules, sharedWith, selected, loading, onClose, onTogg
   }
 
   return <aside className="people-panel" aria-label="People and shared schedules">
-    <header className="people-head"><div><span>People</span><strong>Schedule comparison</strong></div><button type="button" className="icon-btn sm" onClick={onClose} aria-label="Close people panel"><X /></button></header>
-    <p className="people-note">Only class meeting times, types, and locations are shared. Coursework stays private.</p>
+    <header className="people-head"><div><span>People</span><strong>Shared schedules</strong></div><button type="button" className="icon-btn sm" onClick={onClose} aria-label="Close people panel"><X /></button></header>
 
     <section className="people-section">
-      <div className="people-section-head"><span>Compare schedules</span><small>{selected.length ? `${selected.length} showing` : 'Off'}</small></div>
+      <div className="people-section-head"><span>Show on calendar</span><small>{selected.length ? `${selected.length} on` : 'None'}</small></div>
       {loading && <p className="people-empty">Loading schedules…</p>}
-      {!loading && schedules.length === 0 && <p className="people-empty">No one has shared a schedule with you yet.</p>}
-      <div className="people-list">{schedules.map(schedule => <label className="person-toggle" key={schedule.userId}><input type="checkbox" checked={selected.includes(schedule.userId)} onChange={() => onToggle(schedule.userId)} /><span className="person-mark">{schedule.name.slice(0, 1).toUpperCase()}</span><span><strong>{schedule.name}</strong><small>{schedule.courses.length} {schedule.courses.length === 1 ? 'course' : 'courses'}</small></span></label>)}</div>
+      {!loading && schedules.length === 0 && <p className="people-empty">Nobody has shared their class schedule with you.</p>}
+      <div className="people-list">{schedules.map(schedule => <label className="person-toggle" key={schedule.userId}><input type="checkbox" checked={selected.includes(schedule.userId)} onChange={() => onToggle(schedule.userId)} /><span className="person-mark" /><span><strong>{schedule.name}</strong><small>{schedule.courses.length} {schedule.courses.length === 1 ? 'course' : 'courses'}</small></span></label>)}</div>
     </section>
 
     <section className="people-section people-share-section">
-      <div className="people-section-head"><span>Share your schedule</span></div>
-      <p className="people-hint">Enter a friend’s username. They can then choose whether to overlay your classes.</p>
-      <form className="share-form" onSubmit={share}><input value={username} onChange={event => setUsername(event.target.value)} minLength={3} maxLength={30} placeholder="friend_username" aria-label="Friend username" /><button className="primary-btn" disabled={busy} type="submit">Share</button></form>
+      <div className="people-section-head"><span>Share yours</span></div>
+      <form className="share-form" onSubmit={share}><input value={username} onChange={event => setUsername(event.target.value)} minLength={3} maxLength={30} placeholder="Friend’s username" aria-label="Friend username" /><button className="primary-btn" disabled={busy} type="submit">Add</button></form>
       {message && <p className="people-message">{message}</p>}
-      {sharedWith.length > 0 && <div className="people-list shared-list">{sharedWith.map(person => <div className="shared-person" key={person.userId}><span className="person-mark">{person.name.slice(0, 1).toUpperCase()}</span><strong>{person.name}</strong><button type="button" onClick={() => void revoke(person.userId)} disabled={busy}>Remove</button></div>)}</div>}
+      {sharedWith.length > 0 && <div className="people-list shared-list">{sharedWith.map(person => <div className="shared-person" key={person.userId}><span className="person-mark" /><strong>{person.name}</strong><button type="button" onClick={() => void revoke(person.userId)} disabled={busy}>Remove</button></div>)}</div>}
     </section>
+    <footer className="people-foot">Class meetings only · Coursework stays private</footer>
   </aside>
 }
 
