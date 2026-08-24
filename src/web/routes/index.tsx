@@ -502,7 +502,8 @@ function Home() {
       )}
 
       {settingsOpen && <SettingsDialog prefs={prefs} onPrefs={setPrefs} onClose={() => setSettingsOpen(false)} />}
-      {accountOpen && <AccountDialog onClose={() => setAccountOpen(false)} />}
+      {!sessionData?.user && <AccountDialog required onClose={() => undefined} />}
+      {accountOpen && sessionData?.user && <AccountDialog onClose={() => setAccountOpen(false)} />}
     </div>
   )
 }
@@ -1468,9 +1469,9 @@ function PopupCard({ popup, today, courseById, itemsByDate, meetingsOn, onClose,
   )
 }
 
-function Dialog({ children, onClose, wide = false, floating = false, scrollable = false }: { children: React.ReactNode; onClose: () => void; wide?: boolean; floating?: boolean; scrollable?: boolean }) {
+function Dialog({ children, onClose, wide = false, floating = false, scrollable = false, dismissible = true }: { children: React.ReactNode; onClose: () => void; wide?: boolean; floating?: boolean; scrollable?: boolean; dismissible?: boolean }) {
   return (
-    <div className="dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+    <div className="dialog-backdrop" onMouseDown={event => { if (dismissible && event.target === event.currentTarget) onClose() }}>
       <div className={`dialog ${wide ? 'is-wide' : ''} ${floating ? 'is-floating' : ''} ${scrollable ? 'is-scrollable' : ''}`} role="dialog" aria-modal="true">{children}</div>
     </div>
   )
@@ -1725,7 +1726,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ['Esc', 'Close menus and dialogs'],
 ]
 
-function AccountDialog({ onClose }: { onClose: () => void }) {
+function AccountDialog({ onClose, required = false }: { onClose: () => void; required?: boolean }) {
   const { data: sessionData } = authClient.useSession()
   const [mode, setMode] = useState<'sign-in' | 'create'>('sign-in')
   const [username, setUsername] = useState('')
@@ -1771,17 +1772,17 @@ function AccountDialog({ onClose }: { onClose: () => void }) {
     </Dialog>
   }
 
-  return <Dialog onClose={onClose}>
+  return <Dialog onClose={onClose} dismissible={!required}>
     <form onSubmit={submit}>
-      <header className="dialog-head"><h2>{mode === 'create' ? 'Create account' : 'Sign in'}</h2><button type="button" className="icon-btn sm" onClick={onClose} aria-label="Close"><X /></button></header>
+      <header className="dialog-head"><h2>{mode === 'create' ? 'Create account' : 'Sign in'}</h2>{!required && <button type="button" className="icon-btn sm" onClick={onClose} aria-label="Close"><X /></button>}</header>
       <div className="dialog-body account-body">
-        <p className="account-note">Sign in to keep your courses, coursework, and semester settings in the server database.</p>
+        <p className="account-note">Sign in to open your planner. Courses, coursework, and semester settings are saved to your account automatically.</p>
         <div className="segmented"><button type="button" className={mode === 'sign-in' ? 'is-active' : ''} onClick={() => { setMode('sign-in'); setMessage('') }}>Sign in</button><button type="button" className={mode === 'create' ? 'is-active' : ''} onClick={() => { setMode('create'); setMessage('') }}>Create account</button></div>
         <label className="field"><span>Username</span><input value={username} onChange={event => setUsername(event.target.value)} autoComplete="username" minLength={3} required placeholder="student_01" /></label>
         <label className="field"><span>Password</span><input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete={mode === 'create' ? 'new-password' : 'current-password'} minLength={8} required placeholder="At least 8 characters" /></label>
         {message && <p className="account-error" role="alert">{message}</p>}
       </div>
-      <footer className="dialog-foot"><div className="spacer" /><button type="button" className="ghost-btn" onClick={onClose}>Cancel</button><button type="submit" className="primary-btn" disabled={busy}>{busy ? 'Working…' : mode === 'create' ? 'Create account' : 'Sign in'}</button></footer>
+      <footer className="dialog-foot"><div className="spacer" />{!required && <button type="button" className="ghost-btn" onClick={onClose}>Cancel</button>}<button type="submit" className="primary-btn" disabled={busy}>{busy ? 'Working…' : mode === 'create' ? 'Create account' : 'Sign in'}</button></footer>
     </form>
   </Dialog>
 }
