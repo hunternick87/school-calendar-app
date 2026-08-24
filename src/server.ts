@@ -1,6 +1,7 @@
 // src/server.ts
 import handler, { createServerEntry } from '@tanstack/react-start/server-entry'
 import { api } from './api'
+import { ensureDatabaseMigrated } from './db/migrate'
 import path from 'path'
 
 const clientDistDir = path.resolve(process.cwd(), 'dist/client')
@@ -12,6 +13,7 @@ export default createServerEntry({
 
         // Route API requests to Hono
         if (url.pathname.startsWith('/api')) {
+            await ensureDatabaseMigrated()
             return api.fetch(request)
         }
 

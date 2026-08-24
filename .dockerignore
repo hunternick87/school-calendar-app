@@ -10,6 +10,7 @@
 **/.vscode
 **/*.*proj.user
 **/*.dbmdl
+**/*.db
 **/*.jfm
 **/charts
 **/docker-compose*
