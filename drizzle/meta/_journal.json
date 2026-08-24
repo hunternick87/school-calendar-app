@@ -15,6 +15,13 @@
       "when": 1787548974078,
       "tag": "0001_right_lockheed",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1787584816672,
+      "tag": "0002_pretty_northstar",
+      "breakpoints": true
     }
   ]
 }

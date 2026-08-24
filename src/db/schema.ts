@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 // Kept for compatibility with the starter project's original table. New
 // accounts are stored in `user`, which is Better Auth's expected model name.
@@ -63,3 +63,11 @@ export const plannerState = sqliteTable('planner_state', {
   data: text().notNull(),
   updatedAt: integer({ mode: 'timestamp' }).notNull(),
 })
+
+// Sharing is deliberately one-way: the owner chooses each viewer, and only
+// that owner's class-meeting data is exposed through the shared-schedule API.
+export const classScheduleShare = sqliteTable('class_schedule_share', {
+  ownerId: text().notNull().references(() => user.id, { onDelete: 'cascade' }),
+  viewerId: text().notNull().references(() => user.id, { onDelete: 'cascade' }),
+  createdAt: integer({ mode: 'timestamp' }).notNull(),
+}, table => [uniqueIndex('class_schedule_share_owner_viewer_unique').on(table.ownerId, table.viewerId)])

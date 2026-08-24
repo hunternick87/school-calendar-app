@@ -1,10 +1,10 @@
 // src/api/index.ts
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
-import { eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { auth } from '../auth'
 import { _db } from '../db'
-import { plannerState } from '../db/schema'
+import { classScheduleShare, plannerState, user } from '../db/schema'
 
 export const api = new Hono().basePath('/api')
 
@@ -39,6 +39,61 @@ api.put('/planner', async (c) => {
     set: { data: JSON.stringify(body.data.data), updatedAt: now },
   })
   return c.json({ ok: true, updatedAt: now.toISOString() })
+})
+
+function classScheduleFrom(data: string | null | undefined) {
+  try {
+    const parsed = JSON.parse(data ?? '{}') as { courses?: unknown }
+    return Array.isArray(parsed.courses) ? parsed.courses : []
+  } catch {
+    return []
+  }
+}
+
+api.get('/class-schedules', async (c) => {
+  const currentUser = await requireUser(c)
+  if (!currentUser) return c.json({ error: 'Sign in required' }, 401)
+
+  const [incomingRows, outgoingRows] = await Promise.all([
+    _db.select().from(classScheduleShare).where(eq(classScheduleShare.viewerId, currentUser.id)),
+    _db.select().from(classScheduleShare).where(eq(classScheduleShare.ownerId, currentUser.id)),
+  ])
+  const personIds = [...new Set([...incomingRows.map(row => row.ownerId), ...outgoingRows.map(row => row.viewerId)])]
+  const people = personIds.length ? await _db.select().from(user).where(inArray(user.id, personIds)) : []
+  const planners = incomingRows.length ? await _db.select().from(plannerState).where(inArray(plannerState.userId, incomingRows.map(row => row.ownerId))) : []
+  const peopleById = new Map(people.map(person => [person.id, person]))
+  const plannerByUserId = new Map(planners.map(planner => [planner.userId, planner]))
+  const nameOf = (id: string) => {
+    const person = peopleById.get(id)
+    return person?.displayUsername ?? person?.username ?? person?.name ?? 'Student'
+  }
+
+  return c.json({
+    incoming: incomingRows.map(row => ({ userId: row.ownerId, name: nameOf(row.ownerId), courses: classScheduleFrom(plannerByUserId.get(row.ownerId)?.data) })),
+    outgoing: outgoingRows.map(row => ({ userId: row.viewerId, name: nameOf(row.viewerId) })),
+  })
+})
+
+api.post('/class-schedules/shares', async (c) => {
+  const currentUser = await requireUser(c)
+  if (!currentUser) return c.json({ error: 'Sign in required' }, 401)
+  const body = z.object({ username: z.string().trim().min(3).max(30) }).safeParse(await c.req.json().catch(() => null))
+  if (!body.success) return c.json({ error: 'Enter a valid username' }, 400)
+
+  const normalized = body.data.username.toLowerCase()
+  const [recipient] = await _db.select().from(user).where(eq(user.username, normalized)).limit(1)
+  if (!recipient) return c.json({ error: 'No account uses that username' }, 404)
+  if (recipient.id === currentUser.id) return c.json({ error: 'You cannot share a schedule with yourself' }, 400)
+
+  await _db.insert(classScheduleShare).values({ ownerId: currentUser.id, viewerId: recipient.id, createdAt: new Date() }).onConflictDoNothing()
+  return c.json({ ok: true, user: { userId: recipient.id, name: recipient.displayUsername ?? recipient.username ?? recipient.name } })
+})
+
+api.delete('/class-schedules/shares/:userId', async (c) => {
+  const currentUser = await requireUser(c)
+  if (!currentUser) return c.json({ error: 'Sign in required' }, 401)
+  await _db.delete(classScheduleShare).where(and(eq(classScheduleShare.ownerId, currentUser.id), eq(classScheduleShare.viewerId, c.req.param('userId'))))
+  return c.json({ ok: true })
 })
 
 api.get('/count', async (c) => {

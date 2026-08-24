@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, Search, Settings, SquarePen, Trash2, X } from 'lucide-react'
+import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, Search, Settings, SquarePen, Trash2, UsersRound, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme, type UserTheme } from '../components/theme-provider'
 import { authClient } from '../auth-client'
@@ -45,6 +45,8 @@ type Meeting = { course: Course; session: CourseMeeting; date: Date; start: numb
 type SemesterBreak = { id: string; name: string; start: string; end: string }
 type Prefs = { weekStart: number; weekends: boolean; semesterStart: string; teachingWeeks: number; finalsWeeks: number; breaks: SemesterBreak[] }
 type PlannerSnapshot = { courses: Course[]; items: Item[]; prefs: Prefs }
+type SharedSchedule = { userId: string; name: string; courses: Course[] }
+type SharedRecipient = { userId: string; name: string }
 
 /* ---------- date + format helpers ---------- */
 
@@ -136,6 +138,11 @@ function Home() {
   const [courseDraft, setCourseDraft] = useState<{ draft: Course; isNew: boolean } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
+  const [peopleOpen, setPeopleOpen] = useState(false)
+  const [sharedSchedules, setSharedSchedules] = useState<SharedSchedule[]>([])
+  const [sharedWith, setSharedWith] = useState<SharedRecipient[]>([])
+  const [shownFriends, setShownFriends] = useState<string[]>([])
+  const [peopleLoading, setPeopleLoading] = useState(false)
   const [cloudReady, setCloudReady] = useState(false)
   const [syncState, setSyncState] = useState<'local' | 'syncing' | 'saved' | 'offline'>('local')
   const [popup, setPopup] = useState<Popup | null>(null)
@@ -161,6 +168,24 @@ function Home() {
     localStorage.setItem('studio-schedule:items', JSON.stringify(items))
     localStorage.setItem('studio-schedule:preferences', JSON.stringify(prefs))
   }, [courses, items, prefs, storageReady])
+
+  async function loadPeople() {
+    setPeopleLoading(true)
+    try {
+      const response = await fetch('/api/class-schedules', { credentials: 'include' })
+      if (!response.ok) throw new Error('Could not load shared schedules')
+      const data = await response.json() as { incoming: SharedSchedule[]; outgoing: SharedRecipient[] }
+      setSharedSchedules(data.incoming)
+      setSharedWith(data.outgoing)
+      setShownFriends(current => current.filter(id => data.incoming.some(schedule => schedule.userId === id)))
+    } finally {
+      setPeopleLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (peopleOpen && sessionData?.user) void loadPeople()
+  }, [peopleOpen, sessionData?.user?.id])
 
   // When an account first opens an empty planner, safely seed it from the
   // browser copy. Existing cloud data always wins, so another device cannot
@@ -234,7 +259,10 @@ function Home() {
 
   function meetingsOn(date: Date): Meeting[] {
     if (!showClasses) return []
-    return courses
+    const comparisonCourses = sharedSchedules
+      .filter(schedule => shownFriends.includes(schedule.userId))
+      .flatMap(schedule => schedule.courses.map(course => ({ ...course, id: `shared-${schedule.userId}-${course.id}`, code: `${course.code} · ${schedule.name}` })))
+    return [...courses, ...comparisonCourses]
       .filter(course => !hiddenCourses.includes(course.id))
       .flatMap(course => course.meetings
         .filter(session => session.day === date.getDay())
@@ -384,6 +412,8 @@ function Home() {
         onView={setView}
         onQuery={setQuery}
         onSettings={() => setSettingsOpen(true)}
+        peopleOpen={peopleOpen}
+        onPeople={() => setPeopleOpen(open => !open)}
         accountName={sessionData?.user?.displayUsername ?? sessionData?.user?.username ?? sessionData?.user?.name ?? null}
         syncState={syncState}
         onAccount={() => setAccountOpen(true)}
@@ -459,6 +489,26 @@ function Home() {
                 : <TimeGrid {...calendarProps} single={view === 'day'} />}
         </main>
       </div>
+
+      {peopleOpen && <PeoplePanel
+        schedules={sharedSchedules}
+        sharedWith={sharedWith}
+        selected={shownFriends}
+        loading={peopleLoading}
+        onClose={() => setPeopleOpen(false)}
+        onToggle={userId => setShownFriends(current => current.includes(userId) ? current.filter(id => id !== userId) : [...current, userId])}
+        onShare={async username => {
+          const response = await fetch('/api/class-schedules/shares', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) })
+          const body = await response.json().catch(() => ({})) as { error?: string }
+          if (!response.ok) throw new Error(body.error ?? 'Could not share your schedule')
+          await loadPeople()
+        }}
+        onRevoke={async userId => {
+          const response = await fetch(`/api/class-schedules/shares/${encodeURIComponent(userId)}`, { method: 'DELETE', credentials: 'include' })
+          if (!response.ok) throw new Error('Could not remove this share')
+          await loadPeople()
+        }}
+      />}
 
       {popup && (
         <>
@@ -577,12 +627,14 @@ type TopBarProps = {
   onView: (view: View) => void
   onQuery: (query: string) => void
   onSettings: () => void
+  peopleOpen: boolean
+  onPeople: () => void
   accountName: string | null
   syncState: 'local' | 'syncing' | 'saved' | 'offline'
   onAccount: () => void
 }
 
-function TopBar({ title, dateMark, mode, view, query, sidebarOpen, onToggleSidebar, onToday, onShift, onMode, onView, onQuery, onSettings, accountName, syncState, onAccount }: TopBarProps) {
+function TopBar({ title, dateMark, mode, view, query, sidebarOpen, onToggleSidebar, onToday, onShift, onMode, onView, onQuery, onSettings, peopleOpen, onPeople, accountName, syncState, onAccount }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const menuRef = useDismiss<HTMLDivElement>(menuOpen, () => setMenuOpen(false))
@@ -631,6 +683,7 @@ function TopBar({ title, dateMark, mode, view, query, sidebarOpen, onToggleSideb
         </div>
 
         <button className="icon-btn" onClick={onSettings} aria-label="Settings" title="Settings"><Settings /></button>
+        <button className={`icon-btn people-button ${peopleOpen ? 'is-active' : ''}`} onClick={onPeople} aria-label="People and shared schedules" title="People and shared schedules"><UsersRound /></button>
 
         {mode === 'calendar' && <div className="view-menu" ref={menuRef}>
           <button className="view-btn" onClick={() => setMenuOpen(open => !open)}>
@@ -1725,6 +1778,70 @@ const SHORTCUTS: Array<[string, string]> = [
   ['C', 'Create coursework'],
   ['Esc', 'Close menus and dialogs'],
 ]
+
+function PeoplePanel({ schedules, sharedWith, selected, loading, onClose, onToggle, onShare, onRevoke }: {
+  schedules: SharedSchedule[]
+  sharedWith: SharedRecipient[]
+  selected: string[]
+  loading: boolean
+  onClose: () => void
+  onToggle: (userId: string) => void
+  onShare: (username: string) => Promise<void>
+  onRevoke: (userId: string) => Promise<void>
+}) {
+  const [username, setUsername] = useState('')
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function share(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!username.trim()) return
+    setBusy(true)
+    setMessage('')
+    try {
+      await onShare(username.trim())
+      setUsername('')
+      setMessage('Schedule shared.')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not share your schedule')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function revoke(userId: string) {
+    setBusy(true)
+    setMessage('')
+    try {
+      await onRevoke(userId)
+      setMessage('Sharing removed.')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not remove this share')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <aside className="people-panel" aria-label="People and shared schedules">
+    <header className="people-head"><div><span>People</span><strong>Schedule comparison</strong></div><button type="button" className="icon-btn sm" onClick={onClose} aria-label="Close people panel"><X /></button></header>
+    <p className="people-note">Only class meeting times, types, and locations are shared. Coursework stays private.</p>
+
+    <section className="people-section">
+      <div className="people-section-head"><span>Compare schedules</span><small>{selected.length ? `${selected.length} showing` : 'Off'}</small></div>
+      {loading && <p className="people-empty">Loading schedules…</p>}
+      {!loading && schedules.length === 0 && <p className="people-empty">No one has shared a schedule with you yet.</p>}
+      <div className="people-list">{schedules.map(schedule => <label className="person-toggle" key={schedule.userId}><input type="checkbox" checked={selected.includes(schedule.userId)} onChange={() => onToggle(schedule.userId)} /><span className="person-mark">{schedule.name.slice(0, 1).toUpperCase()}</span><span><strong>{schedule.name}</strong><small>{schedule.courses.length} {schedule.courses.length === 1 ? 'course' : 'courses'}</small></span></label>)}</div>
+    </section>
+
+    <section className="people-section people-share-section">
+      <div className="people-section-head"><span>Share your schedule</span></div>
+      <p className="people-hint">Enter a friend’s username. They can then choose whether to overlay your classes.</p>
+      <form className="share-form" onSubmit={share}><input value={username} onChange={event => setUsername(event.target.value)} minLength={3} maxLength={30} placeholder="friend_username" aria-label="Friend username" /><button className="primary-btn" disabled={busy} type="submit">Share</button></form>
+      {message && <p className="people-message">{message}</p>}
+      {sharedWith.length > 0 && <div className="people-list shared-list">{sharedWith.map(person => <div className="shared-person" key={person.userId}><span className="person-mark">{person.name.slice(0, 1).toUpperCase()}</span><strong>{person.name}</strong><button type="button" onClick={() => void revoke(person.userId)} disabled={busy}>Remove</button></div>)}</div>}
+    </section>
+  </aside>
+}
 
 function AccountDialog({ onClose, required = false }: { onClose: () => void; required?: boolean }) {
   const { data: sessionData } = authClient.useSession()
