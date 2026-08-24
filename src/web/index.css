@@ -205,6 +205,14 @@ kbd { font-family: inherit; font-size: 11px; color: var(--text-dim) }
 .person-toggle strong, .person-toggle small { display: block }
 .person-toggle strong { font-size: 12px; font-weight: 500 }
 .person-toggle small { margin-top: 1px; color: var(--text-dim); font-size: 10px }
+.manual-schedules-section .text-button { font-size: 11px; font-weight: 600 }
+.manual-schedules-section .text-button svg { width: 13px; height: 13px }
+.manual-person { padding: 2px 0 5px; border-bottom: 1px solid var(--line-soft) }
+.manual-person:last-child { border-bottom: 0; padding-bottom: 0 }
+.manual-tools { display: flex; gap: 12px; padding: 0 4px 1px 33px }
+.manual-tools button { color: var(--accent); font-size: 10.5px }
+.manual-tools button:last-child { color: var(--danger) }
+.manual-tools button:hover { text-decoration: underline }
 .people-share-section { padding-bottom: 10px }
 .share-form { display: flex; gap: 6px; margin-top: 7px }
 .share-form input { min-width: 0; flex: 1; height: 32px; padding: 0 9px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-2); outline: 0; font-size: 12px }

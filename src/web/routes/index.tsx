@@ -44,7 +44,8 @@ type Item = {
 type Meeting = { course: Course; session: CourseMeeting; date: Date; start: number; end: number }
 type SemesterBreak = { id: string; name: string; start: string; end: string }
 type Prefs = { weekStart: number; weekends: boolean; semesterStart: string; teachingWeeks: number; finalsWeeks: number; breaks: SemesterBreak[] }
-type PlannerSnapshot = { courses: Course[]; items: Item[]; prefs: Prefs }
+type ManualSchedule = { id: string; name: string; courses: Course[] }
+type PlannerSnapshot = { courses: Course[]; items: Item[]; prefs: Prefs; manualSchedules?: ManualSchedule[] }
 type SharedSchedule = { userId: string; name: string; courses: Course[] }
 type SharedRecipient = { userId: string; name: string }
 
@@ -143,6 +144,9 @@ function Home() {
   const [sharedWith, setSharedWith] = useState<SharedRecipient[]>([])
   const [shownFriends, setShownFriends] = useState<string[]>([])
   const [peopleLoading, setPeopleLoading] = useState(false)
+  const [manualSchedules, setManualSchedules] = useState<ManualSchedule[]>([])
+  const [manualPersonOpen, setManualPersonOpen] = useState(false)
+  const [manualCourseDraft, setManualCourseDraft] = useState<{ scheduleId: string; state: { draft: Course; isNew: boolean } } | null>(null)
   const [cloudReady, setCloudReady] = useState(false)
   const [syncState, setSyncState] = useState<'local' | 'syncing' | 'saved' | 'offline'>('local')
   const [popup, setPopup] = useState<Popup | null>(null)
@@ -155,9 +159,11 @@ function Home() {
       const storedCourses = localStorage.getItem('studio-schedule:courses')
       const storedItems = localStorage.getItem('studio-schedule:items')
       const storedPrefs = localStorage.getItem('studio-schedule:preferences')
+      const storedManualSchedules = localStorage.getItem('studio-schedule:manual-schedules')
       if (storedCourses) setCourses((JSON.parse(storedCourses) as Array<Course & { days?: number[]; room?: string; start?: number; end?: number }>).map(normalizeCourse))
       if (storedItems) setItems(JSON.parse(storedItems) as Item[])
       if (storedPrefs) setPrefs(current => ({ ...current, ...JSON.parse(storedPrefs) as Partial<Prefs> }))
+      if (storedManualSchedules) setManualSchedules(JSON.parse(storedManualSchedules) as ManualSchedule[])
     } catch { /* A corrupt local value should never stop the planner from opening. */ }
     setStorageReady(true)
   }, [])
@@ -167,7 +173,8 @@ function Home() {
     localStorage.setItem('studio-schedule:courses', JSON.stringify(courses))
     localStorage.setItem('studio-schedule:items', JSON.stringify(items))
     localStorage.setItem('studio-schedule:preferences', JSON.stringify(prefs))
-  }, [courses, items, prefs, storageReady])
+    localStorage.setItem('studio-schedule:manual-schedules', JSON.stringify(manualSchedules))
+  }, [courses, items, prefs, manualSchedules, storageReady])
 
   async function loadPeople() {
     setPeopleLoading(true)
@@ -211,6 +218,7 @@ function Home() {
           setCourses(payload.data.courses.map(normalizeCourse))
           setItems(payload.data.items)
           setPrefs(current => ({ ...current, ...payload.data!.prefs }))
+          setManualSchedules(payload.data.manualSchedules ?? [])
           setSyncState('saved')
         } else {
           setSyncState('syncing')
@@ -225,7 +233,7 @@ function Home() {
     if (!storageReady || !cloudReady || !sessionData?.user) return
     setSyncState('syncing')
     const save = window.setTimeout(() => {
-      const snapshot: PlannerSnapshot = { courses, items, prefs }
+      const snapshot: PlannerSnapshot = { courses, items, prefs, manualSchedules }
       fetch('/api/planner', {
         method: 'PUT',
         credentials: 'include',
@@ -237,7 +245,7 @@ function Home() {
       }).catch(() => setSyncState('offline'))
     }, 500)
     return () => window.clearTimeout(save)
-  }, [courses, items, prefs, storageReady, cloudReady, sessionData?.user?.id])
+  }, [courses, items, prefs, manualSchedules, storageReady, cloudReady, sessionData?.user?.id])
 
   const courseById = useMemo(() => new Map(courses.map(course => [course.id, course])), [courses])
 
@@ -262,7 +270,10 @@ function Home() {
     const comparisonCourses = sharedSchedules
       .filter(schedule => shownFriends.includes(schedule.userId))
       .flatMap(schedule => schedule.courses.map(course => ({ ...course, id: `shared-${schedule.userId}-${course.id}`, code: `${course.code} · ${schedule.name}` })))
-    return [...courses, ...comparisonCourses]
+    const manualComparisonCourses = manualSchedules
+      .filter(schedule => shownFriends.includes(`manual-${schedule.id}`))
+      .flatMap(schedule => schedule.courses.map(course => ({ ...course, id: `manual-${schedule.id}-${course.id}`, code: `${course.code} · ${schedule.name}` })))
+    return [...courses, ...comparisonCourses, ...manualComparisonCourses]
       .filter(course => !hiddenCourses.includes(course.id))
       .flatMap(course => course.meetings
         .filter(session => session.day === date.getDay())
@@ -492,11 +503,15 @@ function Home() {
 
       {peopleOpen && <PeoplePanel
         schedules={sharedSchedules}
+        manualSchedules={manualSchedules}
         sharedWith={sharedWith}
         selected={shownFriends}
         loading={peopleLoading}
         onClose={() => setPeopleOpen(false)}
         onToggle={userId => setShownFriends(current => current.includes(userId) ? current.filter(id => id !== userId) : [...current, userId])}
+        onAddManual={() => setManualPersonOpen(true)}
+        onAddManualCourse={scheduleId => setManualCourseDraft({ scheduleId, state: { isNew: true, draft: newCourse(manualSchedules.flatMap(schedule => schedule.courses).length) } })}
+        onDeleteManual={scheduleId => { setManualSchedules(current => current.filter(schedule => schedule.id !== scheduleId)); setShownFriends(current => current.filter(id => id !== `manual-${scheduleId}`)) }}
         onShare={async username => {
           const response = await fetch('/api/class-schedules/shares', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) })
           const body = await response.json().catch(() => ({})) as { error?: string }
@@ -550,6 +565,15 @@ function Home() {
           onDelete={deleteCourse}
         />
       )}
+
+      {manualCourseDraft && <CourseDialog
+        key={manualCourseDraft.state.draft.id}
+        state={manualCourseDraft.state}
+        onClose={() => setManualCourseDraft(null)}
+        onSave={(course, isNew) => { setManualSchedules(current => current.map(schedule => schedule.id !== manualCourseDraft.scheduleId ? schedule : { ...schedule, courses: isNew ? [...schedule.courses, course] : schedule.courses.map(entry => entry.id === course.id ? course : entry) })); setManualCourseDraft(null) }}
+        onDelete={id => { setManualSchedules(current => current.map(schedule => schedule.id !== manualCourseDraft.scheduleId ? schedule : { ...schedule, courses: schedule.courses.filter(course => course.id !== id) })); setManualCourseDraft(null) }}
+      />}
+      {manualPersonOpen && <ManualPersonDialog onClose={() => setManualPersonOpen(false)} onSave={name => { const scheduleId = `manual-${Date.now()}`; setManualSchedules(current => [...current, { id: scheduleId, name, courses: [] }]); setManualPersonOpen(false); setManualCourseDraft({ scheduleId, state: { isNew: true, draft: newCourse(manualSchedules.flatMap(schedule => schedule.courses).length) } }) }} />}
 
       {settingsOpen && <SettingsDialog prefs={prefs} onPrefs={setPrefs} onClose={() => setSettingsOpen(false)} />}
       {!sessionData?.user && <AccountDialog required onClose={() => undefined} />}
@@ -1779,13 +1803,17 @@ const SHORTCUTS: Array<[string, string]> = [
   ['Esc', 'Close menus and dialogs'],
 ]
 
-function PeoplePanel({ schedules, sharedWith, selected, loading, onClose, onToggle, onShare, onRevoke }: {
+function PeoplePanel({ schedules, manualSchedules, sharedWith, selected, loading, onClose, onToggle, onAddManual, onAddManualCourse, onDeleteManual, onShare, onRevoke }: {
   schedules: SharedSchedule[]
+  manualSchedules: ManualSchedule[]
   sharedWith: SharedRecipient[]
   selected: string[]
   loading: boolean
   onClose: () => void
   onToggle: (userId: string) => void
+  onAddManual: () => void
+  onAddManualCourse: (scheduleId: string) => void
+  onDeleteManual: (scheduleId: string) => void
   onShare: (username: string) => Promise<void>
   onRevoke: (userId: string) => Promise<void>
 }) {
@@ -1832,6 +1860,12 @@ function PeoplePanel({ schedules, sharedWith, selected, loading, onClose, onTogg
       <div className="people-list">{schedules.map(schedule => <label className="person-toggle" key={schedule.userId}><input type="checkbox" checked={selected.includes(schedule.userId)} onChange={() => onToggle(schedule.userId)} /><span className="person-mark" /><span><strong>{schedule.name}</strong><small>{schedule.courses.length} {schedule.courses.length === 1 ? 'course' : 'courses'}</small></span></label>)}</div>
     </section>
 
+    <section className="people-section manual-schedules-section">
+      <div className="people-section-head"><span>Added manually</span><button type="button" className="text-button" onClick={onAddManual}><Plus /> Add</button></div>
+      {manualSchedules.length === 0 && <p className="people-empty">Add someone’s classes without needing their account.</p>}
+      <div className="people-list">{manualSchedules.map(schedule => <div className="manual-person" key={schedule.id}><label className="person-toggle"><input type="checkbox" checked={selected.includes(`manual-${schedule.id}`)} onChange={() => onToggle(`manual-${schedule.id}`)} /><span className="person-mark" /><span><strong>{schedule.name}</strong><small>{schedule.courses.length} {schedule.courses.length === 1 ? 'course' : 'courses'}</small></span></label><div className="manual-tools"><button type="button" onClick={() => onAddManualCourse(schedule.id)}>Add class</button><button type="button" onClick={() => onDeleteManual(schedule.id)}>Remove</button></div></div>)}</div>
+    </section>
+
     <section className="people-section people-share-section">
       <div className="people-section-head"><span>Share yours</span></div>
       <form className="share-form" onSubmit={share}><input value={username} onChange={event => setUsername(event.target.value)} minLength={3} maxLength={30} placeholder="Friend’s username" aria-label="Friend username" /><button className="primary-btn" disabled={busy} type="submit">Add</button></form>
@@ -1840,6 +1874,17 @@ function PeoplePanel({ schedules, sharedWith, selected, loading, onClose, onTogg
     </section>
     <footer className="people-foot">Class meetings only · Coursework stays private</footer>
   </aside>
+}
+
+function ManualPersonDialog({ onClose, onSave }: { onClose: () => void; onSave: (name: string) => void }) {
+  const [name, setName] = useState('')
+  return <Dialog onClose={onClose}>
+    <form onSubmit={event => { event.preventDefault(); if (name.trim()) onSave(name.trim()) }}>
+      <header className="dialog-head"><h2>Add someone’s schedule</h2><button type="button" className="icon-btn sm" onClick={onClose} aria-label="Close"><X /></button></header>
+      <div className="dialog-body"><label className="field"><span>Name</span><input value={name} onChange={event => setName(event.target.value)} placeholder="Friend’s name" autoFocus required /></label><p className="account-note">Next, add their classes and meeting times. This schedule stays private to your account.</p></div>
+      <footer className="dialog-foot"><div className="spacer" /><button type="button" className="ghost-btn" onClick={onClose}>Cancel</button><button className="primary-btn" type="submit">Continue</button></footer>
+    </form>
+  </Dialog>
 }
 
 function AccountDialog({ onClose, required = false }: { onClose: () => void; required?: boolean }) {
