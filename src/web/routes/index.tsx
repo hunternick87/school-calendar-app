@@ -28,6 +28,7 @@ type Course = {
   name: string
   color: string
   meetings: CourseMeeting[]
+  external?: boolean
 }
 
 type Item = {
@@ -269,10 +270,10 @@ function Home() {
     if (!showClasses) return []
     const comparisonCourses = sharedSchedules
       .filter(schedule => shownFriends.includes(schedule.userId))
-      .flatMap(schedule => schedule.courses.map(course => ({ ...course, id: `shared-${schedule.userId}-${course.id}`, code: `${course.code} · ${schedule.name}` })))
+      .flatMap(schedule => schedule.courses.map(course => ({ ...course, id: `shared-${schedule.userId}-${course.id}`, code: `${course.code} · ${schedule.name}`, external: true })))
     const manualComparisonCourses = manualSchedules
       .filter(schedule => shownFriends.includes(`manual-${schedule.id}`))
-      .flatMap(schedule => schedule.courses.map(course => ({ ...course, id: `manual-${schedule.id}-${course.id}`, code: `${course.code} · ${schedule.name}` })))
+      .flatMap(schedule => schedule.courses.map(course => ({ ...course, id: `manual-${schedule.id}-${course.id}`, code: `${course.code} · ${schedule.name}`, external: true })))
     return [...courses, ...comparisonCourses, ...manualComparisonCourses]
       .filter(course => !hiddenCourses.includes(course.id))
       .flatMap(course => course.meetings
@@ -1152,7 +1153,7 @@ function TimeGrid({ today, cursor, prefs, itemsByDate, courseById, meetingsOn, o
                     return (
                       <button
                         key={`${meeting.course.id}-${block.start}`}
-                        className="tg-meeting"
+                        className={`tg-meeting ${meeting.course.external ? 'is-external' : ''}`}
                         style={{ ...style, '--chip': meeting.course.color, '--chip-ink': ink(meeting.course.color) } as React.CSSProperties}
                         onClick={event => { event.stopPropagation(); onOpenMeeting(meeting, event.currentTarget) }}
                       >
@@ -1239,7 +1240,7 @@ function ScheduleView({ today, cursor, itemsByDate, courseById, meetingsOn, onOp
                   {meetings.map(meeting => (
                     <button
                       key={meeting.course.id}
-                      className="agenda-class"
+                      className={`agenda-class ${meeting.course.external ? 'is-external' : ''}`}
                       style={{ '--chip': meeting.course.color } as React.CSSProperties}
                       onClick={event => onOpenMeeting(meeting, event.currentTarget)}
                     >
@@ -1500,7 +1501,7 @@ function PopupCard({ popup, today, courseById, itemsByDate, meetingsOn, onClose,
         <>
           <header className="popup-head">
             <div className="popup-tools">
-              <button className="icon-btn sm" onClick={() => onEditCourse(popup.meeting.course)} aria-label="Course settings"><SquarePen /></button>
+              {!popup.meeting.course.external && <button className="icon-btn sm" onClick={() => onEditCourse(popup.meeting.course)} aria-label="Course settings"><SquarePen /></button>}
               <button className="icon-btn sm" onClick={onClose} aria-label="Close"><X /></button>
             </div>
           </header>

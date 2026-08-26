@@ -404,6 +404,15 @@ kbd { font-family: inherit; font-size: 11px; color: var(--text-dim) }
 .tg-meeting { background: var(--chip); color: var(--chip-ink) }
 .tg-meeting strong { font-size: 12px; font-weight: 500 }
 .tg-meeting span { opacity: .82 }
+.tg-meeting.is-external {
+  background: color-mix(in srgb, var(--surface-2) 88%, var(--chip));
+  color: var(--text);
+  box-shadow: inset 3px 0 0 var(--chip);
+  outline: 1px dashed color-mix(in srgb, var(--chip) 58%, var(--line));
+  outline-offset: -1px;
+}
+.tg-meeting.is-external strong::after { content: ' · shared'; color: var(--text-dim); font-size: 10px; font-weight: 500; text-transform: uppercase; letter-spacing: .04em }
+.tg-meeting.is-external span { color: var(--text-dim); opacity: 1 }
 .tg-item {
   border-left: 3px solid var(--chip);
   background: color-mix(in srgb, var(--chip) var(--tint), var(--surface));
@@ -495,6 +504,7 @@ kbd { font-family: inherit; font-size: 11px; color: var(--text-dim) }
   box-shadow: var(--shadow);
   overflow: hidden;
 }
+.agenda-class.is-external { border: 1px dashed var(--chip); border-left: 3px solid var(--chip); background: transparent; color: var(--text-dim) }
 .dialog.is-wide { width: min(1040px, calc(100vw - 48px)); overflow: visible; }
 .dialog.is-wide form, .dialog.is-wide .dialog-body { overflow: visible; }
 .dialog.is-floating { overflow: visible; }
