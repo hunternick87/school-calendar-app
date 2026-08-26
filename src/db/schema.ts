@@ -71,3 +71,16 @@ export const classScheduleShare = sqliteTable('class_schedule_share', {
   viewerId: text().notNull().references(() => user.id, { onDelete: 'cascade' }),
   createdAt: integer({ mode: 'timestamp' }).notNull(),
 }, table => [uniqueIndex('class_schedule_share_owner_viewer_unique').on(table.ownerId, table.viewerId)])
+
+// A school Google account is an optional, read-only calendar source. Tokens
+// are encrypted by the API before they reach this table.
+export const googleCalendarConnection = sqliteTable('google_calendar_connection', {
+  userId: text().primaryKey().references(() => user.id, { onDelete: 'cascade' }),
+  email: text().notNull(),
+  accessToken: text().notNull(),
+  refreshToken: text().notNull(),
+  accessTokenExpiresAt: integer({ mode: 'timestamp' }).notNull(),
+  selectedCalendarIds: text().notNull().default('[]'),
+  createdAt: integer({ mode: 'timestamp' }).notNull(),
+  updatedAt: integer({ mode: 'timestamp' }).notNull(),
+})

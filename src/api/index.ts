@@ -5,11 +5,13 @@ import { and, eq, inArray } from 'drizzle-orm'
 import { auth } from '../auth'
 import { _db } from '../db'
 import { classScheduleShare, plannerState, user } from '../db/schema'
+import { googleCalendarApi } from './google-calendar'
 
 export const api = new Hono().basePath('/api')
 
 // Better Auth owns all /api/auth endpoints (sign-up, sign-in, session, etc.).
 api.all('/auth/*', (c) => auth.handler(c.req.raw))
+api.route('/google-calendar', googleCalendarApi)
 
 api.get('/health', (c) => c.json({ ok: true, timestamp: Date.now() }))
 

@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, Search, Settings, SquarePen, Trash2, UsersRound, X } from 'lucide-react'
+import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, ExternalLink, Link2, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, RefreshCw, Search, Settings, SquarePen, Trash2, Unplug, UsersRound, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme, type UserTheme } from '../components/theme-provider'
 import { authClient } from '../auth-client'
@@ -13,6 +13,8 @@ export const Route = createFileRoute('/')({
 
 type ItemType = 'Assignment' | 'Test' | 'Project'
 type View = 'month' | 'week' | 'day' | 'schedule'
+type ChecklistEntry = { id: string; title: string; done: boolean }
+type Milestone = ChecklistEntry & { date: string }
 
 type CourseMeeting = {
   id: string
@@ -41,7 +43,21 @@ type Item = {
   type: ItemType
   done: boolean
   notes: string
+  external?: boolean
+  endMinutes?: number | null
+  location?: string
+  sourceUrl?: string
+  // Optional so old planner snapshots remain valid. These are normalized as
+  // they load, then saved back in the richer format.
+  studyTopics?: string
+  studyTasks?: ChecklistEntry[]
+  weight?: string
+  startDate?: string
+  milestones?: Milestone[]
 }
+
+type GoogleCalendarSummary = { id: string; summary: string; backgroundColor?: string; primary?: boolean; selected?: boolean }
+type GoogleEventPayload = { id: string; summary?: string; description?: string; location?: string; htmlLink?: string; calendarId: string; calendarName: string; color: string; start?: { date?: string; dateTime?: string }; end?: { date?: string; dateTime?: string } }
 
 type Meeting = { course: Course; session: CourseMeeting; date: Date; start: number; end: number }
 type SemesterBreak = { id: string; name: string; start: string; end: string }
@@ -68,6 +84,19 @@ const startOfWeek = (d: Date, weekStart: number) => addDays(d, -(((d.getDay() - 
 const daysBetween = (a: Date, b: Date) => Math.round((b.getTime() - a.getTime()) / 86400000)
 const timeInputValue = (m: number) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`
 const minutesOf = (v: string) => { const [h, m] = v.split(':').map(Number); return (h! * 60) + m! }
+const detailId = () => `detail-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+
+function normalizeItem(item: Item): Item {
+  if (item.type === 'Test') return { ...item, studyTopics: item.studyTopics ?? '', studyTasks: item.studyTasks ?? [], weight: item.weight ?? '' }
+  if (item.type === 'Project') return { ...item, startDate: item.startDate ?? '', milestones: item.milestones ?? [] }
+  return item
+}
+
+function projectProgress(item: Item) {
+  const milestones = item.milestones ?? []
+  const complete = milestones.filter(milestone => milestone.done).length
+  return { complete, total: milestones.length, percent: milestones.length ? Math.round((complete / milestones.length) * 100) : 0 }
+}
 
 function timeLabel(m: number) {
   const hour = Math.floor(m / 60) % 24
@@ -153,6 +182,8 @@ function Home() {
   const [cloudReady, setCloudReady] = useState(false)
   const [syncState, setSyncState] = useState<'local' | 'syncing' | 'saved' | 'offline'>('local')
   const [popup, setPopup] = useState<Popup | null>(null)
+  const [googleItems, setGoogleItems] = useState<Item[]>([])
+  const [googleCourses, setGoogleCourses] = useState<Course[]>([])
   const lastMonthScroll = useRef(0)
   const { data: sessionData } = authClient.useSession()
 
@@ -172,7 +203,7 @@ function Home() {
       const storedPrefs = localStorage.getItem('studio-schedule:preferences')
       const storedManualSchedules = localStorage.getItem('studio-schedule:manual-schedules')
       if (storedCourses) setCourses((JSON.parse(storedCourses) as Array<Course & { days?: number[]; room?: string; start?: number; end?: number }>).map(normalizeCourse))
-      if (storedItems) setItems(JSON.parse(storedItems) as Item[])
+      if (storedItems) setItems((JSON.parse(storedItems) as Item[]).map(normalizeItem))
       if (storedPrefs) setPrefs(current => ({ ...current, ...JSON.parse(storedPrefs) as Partial<Prefs> }))
       if (storedManualSchedules) setManualSchedules(JSON.parse(storedManualSchedules) as ManualSchedule[])
     } catch { /* A corrupt local value should never stop the planner from opening. */ }
@@ -227,7 +258,7 @@ function Home() {
         if (cancelled) return
         if (payload.data) {
           setCourses(payload.data.courses.map(normalizeCourse))
-          setItems(payload.data.items)
+          setItems(payload.data.items.map(normalizeItem))
           setPrefs(current => ({ ...current, ...payload.data!.prefs }))
           setManualSchedules(payload.data.manualSchedules ?? [])
           setSyncState('saved')
@@ -258,23 +289,62 @@ function Home() {
     return () => window.clearTimeout(save)
   }, [courses, items, prefs, manualSchedules, storageReady, cloudReady, sessionData?.user?.id])
 
-  const courseById = useMemo(() => new Map(courses.map(course => [course.id, course])), [courses])
+  async function syncGoogleEvents() {
+    if (!sessionData?.user) return
+    const response = await fetch('/api/google-calendar/events', { credentials: 'include' })
+    if (!response.ok) return
+    const data = await response.json() as { calendars: GoogleCalendarSummary[]; events: GoogleEventPayload[] }
+    setGoogleCourses(data.calendars.map(calendar => ({ id: `google:${calendar.id}`, code: calendar.summary, name: 'Google Calendar', color: calendar.backgroundColor ?? '#4285f4', meetings: [], external: true })))
+    setGoogleItems(data.events.flatMap(event => {
+      const startValue = event.start?.dateTime ?? event.start?.date
+      if (!startValue) return []
+      const timed = Boolean(event.start?.dateTime)
+      const start = timed ? new Date(startValue) : parseISO(startValue)
+      const end = event.end?.dateTime ? new Date(event.end.dateTime) : null
+      return [{
+        id: `google:${event.calendarId}:${event.id}`, title: event.summary || '(Untitled event)', courseId: `google:${event.calendarId}`,
+        date: isoOf(start), minutes: timed ? start.getHours() * 60 + start.getMinutes() : null,
+        endMinutes: end && isoOf(end) === isoOf(start) ? end.getHours() * 60 + end.getMinutes() : null,
+        type: 'Assignment' as const, done: false, notes: event.description ?? '', external: true,
+        location: event.location, sourceUrl: event.htmlLink,
+      }]
+    }))
+  }
+
+  useEffect(() => {
+    if (!sessionData?.user) { setGoogleItems([]); setGoogleCourses([]); return }
+    void syncGoogleEvents()
+    const timer = window.setInterval(() => void syncGoogleEvents(), 5 * 60_000)
+    return () => window.clearInterval(timer)
+  }, [sessionData?.user?.id])
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.has('googleCalendar')) {
+      setSettingsOpen(true)
+      window.history.replaceState({}, '', window.location.pathname)
+    }
+  }, [])
+
+  const courseById = useMemo(() => new Map([...courses, ...googleCourses].map(course => [course.id, course])), [courses, googleCourses])
 
   const visibleItems = useMemo(
     () => items.filter(item => !hiddenCourses.includes(item.courseId) && !hiddenTypes.includes(item.type) && (showDone || !item.done)),
     [items, hiddenCourses, hiddenTypes, showDone],
   )
 
+  const calendarItems = useMemo(() => [...visibleItems, ...googleItems], [visibleItems, googleItems])
+
   const itemsByDate = useMemo(() => {
     const map = new Map<string, Item[]>()
-    for (const item of visibleItems) {
+    for (const item of calendarItems) {
       const bucket = map.get(item.date)
       if (bucket) bucket.push(item)
       else map.set(item.date, [item])
     }
     for (const bucket of map.values()) bucket.sort((a, b) => (a.minutes ?? -1) - (b.minutes ?? -1) || a.title.localeCompare(b.title))
     return map
-  }, [visibleItems])
+  }, [calendarItems])
 
   function meetingsOn(date: Date): Meeting[] {
     if (!showClasses) return []
@@ -342,7 +412,7 @@ function Home() {
   }
 
   function saveItem(draft: Item, isNew: boolean) {
-    setItems(current => isNew ? [...current, draft] : current.map(item => item.id === draft.id ? draft : item))
+    setItems(current => isNew ? [...current, normalizeItem(draft)] : current.map(item => item.id === draft.id ? normalizeItem(draft) : item))
     setEditor(null)
     jump(parseISO(draft.date))
   }
@@ -411,12 +481,12 @@ function Home() {
   const results = useMemo(() => {
     const needle = query.trim().toLowerCase()
     if (!needle) return []
-    return items
+    return calendarItems
       .filter(item => item.title.toLowerCase().includes(needle)
         || (courseById.get(item.courseId)?.code.toLowerCase().includes(needle) ?? false)
         || item.type.toLowerCase().includes(needle))
       .sort((a, b) => a.date.localeCompare(b.date) || (a.minutes ?? -1) - (b.minutes ?? -1))
-  }, [query, items, courseById])
+  }, [query, calendarItems, courseById])
 
   return (
     <div className="gc">
@@ -586,7 +656,7 @@ function Home() {
       />}
       {manualPersonOpen && <ManualPersonDialog onClose={() => setManualPersonOpen(false)} onSave={name => { const scheduleId = `manual-${Date.now()}`; setManualSchedules(current => [...current, { id: scheduleId, name, courses: [] }]); setManualPersonOpen(false); setManualCourseDraft({ scheduleId, state: { isNew: true, draft: newCourse(manualSchedules.flatMap(schedule => schedule.courses).length) } }) }} />}
 
-      {settingsOpen && <SettingsDialog prefs={prefs} onPrefs={setPrefs} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsDialog prefs={prefs} onPrefs={setPrefs} onGoogleChanged={() => void syncGoogleEvents()} onClose={() => setSettingsOpen(false)} />}
       {!sessionData?.user && <AccountDialog required onClose={() => undefined} />}
       {accountOpen && sessionData?.user && <AccountDialog onClose={() => setAccountOpen(false)} />}
     </div>
@@ -1144,7 +1214,7 @@ function TimeGrid({ today, cursor, prefs, itemsByDate, courseById, meetingsOn, o
             const timed = (itemsByDate.get(isoOf(day)) ?? []).filter(item => item.minutes !== null)
             const blocks: Array<Block<{ kind: 'item'; item: Item } | { kind: 'meeting'; meeting: Meeting }>> = [
               ...meetingsOn(day).map(meeting => ({ start: meeting.start, end: meeting.end, payload: { kind: 'meeting' as const, meeting } })),
-              ...timed.map(item => ({ start: item.minutes!, end: Math.min(1440, item.minutes! + 30), payload: { kind: 'item' as const, item } })),
+              ...timed.map(item => ({ start: item.minutes!, end: item.endMinutes ?? Math.min(1440, item.minutes! + 30), payload: { kind: 'item' as const, item } })),
             ]
 
             return (
@@ -1178,7 +1248,7 @@ function TimeGrid({ today, cursor, prefs, itemsByDate, courseById, meetingsOn, o
                   return (
                     <button
                       key={item.id}
-                      className={`tg-item ${item.done ? 'is-done' : ''}`}
+                      className={`tg-item ${item.done ? 'is-done' : ''} ${item.external ? 'is-external' : ''}`}
                       style={{ ...style, '--chip': course?.color ?? '#5f6368' } as React.CSSProperties}
                       onClick={event => { event.stopPropagation(); onOpenItem(item, event.currentTarget) }}
                     >
@@ -1208,7 +1278,7 @@ function AgendaRow({ item, course, onOpen }: { item: Item; course?: Course; onOp
       <span className="agenda-time">{item.minutes === null ? 'All day' : timeLabel(item.minutes)}</span>
       <span className="agenda-title">{item.title}</span>
       <span className="agenda-course">{course?.code}</span>
-      <span className="agenda-type">{item.type}</span>
+      <span className="agenda-type">{item.external ? 'Google' : item.type}</span>
     </button>
   )
 }
@@ -1425,6 +1495,7 @@ function TaskColumn({ today, column, items, onAdd, onToggle, onOpen, onCourseSet
 }
 
 function TaskRow({ item, onToggle, onOpen }: { item: Item; onToggle: (id: string) => void; onOpen: (item: Item) => void }) {
+  const progress = item.type === 'Project' ? projectProgress(item) : null
   return (
     <div className={`task-row ${item.done ? 'is-done' : ''}`}>
       <button className="task-check" onClick={() => onToggle(item.id)} aria-label={item.done ? `Mark ${item.title} as not done` : `Mark ${item.title} as done`}>
@@ -1433,6 +1504,7 @@ function TaskRow({ item, onToggle, onOpen }: { item: Item; onToggle: (id: string
       <button className="task-main" onClick={() => onOpen(item)}>
         <span className="task-title">{item.title}</span>
         <span className="task-meta">{item.type}{item.minutes === null ? '' : ` · ${timeLabel(item.minutes)}`}</span>
+        {progress && <span className="task-progress"><i><b style={{ width: `${progress.percent}%` }} /></i>{progress.total ? `${progress.complete}/${progress.total} milestones` : 'Add milestones'}</span>}
         {item.notes && <span className="task-notes">{item.notes}</span>}
       </button>
     </div>
@@ -1483,8 +1555,8 @@ function PopupCard({ popup, today, courseById, itemsByDate, meetingsOn, onClose,
           <>
             <header className="popup-head">
               <div className="popup-tools">
-                <button className="icon-btn sm" onClick={() => onEdit(item)} aria-label="Edit"><SquarePen /></button>
-                <button className="icon-btn sm" onClick={() => onDelete(item.id)} aria-label="Delete"><Trash2 /></button>
+                {!item.external && <button className="icon-btn sm" onClick={() => onEdit(item)} aria-label="Edit"><SquarePen /></button>}
+                {!item.external && <button className="icon-btn sm" onClick={() => onDelete(item.id)} aria-label="Delete"><Trash2 /></button>}
                 <button className="icon-btn sm" onClick={onClose} aria-label="Close"><X /></button>
               </div>
             </header>
@@ -1497,11 +1569,26 @@ function PopupCard({ popup, today, courseById, itemsByDate, meetingsOn, onClose,
                 </div>
               </div>
               <p className="popup-meta"><BookOpen /> {course ? `${course.code} · ${course.name}` : 'No course'}</p>
-              <p className="popup-meta"><Clock3 /> {item.done ? 'Completed' : dueLabel(date, today)} · {item.type}</p>
+              {item.external
+                ? <p className="popup-meta"><RefreshCw /> Read-only · Synced from Google</p>
+                : <p className="popup-meta"><Clock3 /> {item.done ? 'Completed' : dueLabel(date, today)} · {item.type}</p>}
+              {item.location && <p className="popup-meta"><MapPin /> {item.location}</p>}
+              {item.type === 'Test' && (item.studyTopics || item.weight || (item.studyTasks?.length ?? 0) > 0) && <div className="popup-details test-summary">
+                {item.studyTopics && <p><strong>Topics</strong> {item.studyTopics}</p>}
+                {item.weight && <p><strong>Weight</strong> {item.weight}</p>}
+                {(item.studyTasks?.length ?? 0) > 0 && <p><strong>Study plan</strong> {item.studyTasks!.filter(task => task.done).length}/{item.studyTasks!.length} complete</p>}
+              </div>}
+              {item.type === 'Project' && (() => { const progress = projectProgress(item); return <div className="popup-details project-summary">
+                <div className="progress-label"><strong>Milestones</strong><span>{progress.complete}/{progress.total} complete</span></div>
+                <div className="progress-track"><span style={{ width: `${progress.percent}%` }} /></div>
+                {item.milestones?.slice(0, 4).map(milestone => <p className={milestone.done ? 'is-complete' : ''} key={milestone.id}>{milestone.done ? '✓' : '○'} {milestone.title || 'Untitled milestone'} <span>{milestone.date}</span></p>)}
+                {progress.total === 0 && <p className="detail-empty">Add milestones to track this project.</p>}
+              </div> })()}
               {item.notes && <p className="popup-notes">{item.notes}</p>}
-              <button className={`popup-done ${item.done ? 'is-done' : ''}`} onClick={() => onToggleDone(item.id)}>
+              {!item.external && <button className={`popup-done ${item.done ? 'is-done' : ''}`} onClick={() => onToggleDone(item.id)}>
                 <Check /> {item.done ? 'Mark as not done' : 'Mark as done'}
-              </button>
+              </button>}
+              {item.external && item.sourceUrl && <a className="popup-source" href={item.sourceUrl} target="_blank" rel="noreferrer">Open in Google Calendar <ExternalLink /></a>}
             </div>
           </>
         )
@@ -1577,6 +1664,10 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
   const [draft, setDraft] = useState(state.draft)
   const allDay = draft.minutes === null
   const patch = (values: Partial<Item>) => setDraft(current => ({ ...current, ...values }))
+  const studyTasks = draft.studyTasks ?? []
+  const milestones = draft.milestones ?? []
+  const addStudyTask = () => patch({ studyTasks: [...studyTasks, { id: detailId(), title: '', done: false }] })
+  const addMilestone = () => patch({ milestones: [...milestones, { id: detailId(), title: '', date: draft.date, done: false }] })
 
   function submit(event: React.FormEvent) {
     event.preventDefault()
@@ -1628,6 +1719,21 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
             <span>All day</span>
           </label>
 
+          {draft.type === 'Test' && <section className="detail-panel test-details">
+            <div className="detail-panel-head"><div><strong>Study plan</strong><span>Keep the exam and preparation in one place.</span></div></div>
+            <div className="field-row">
+              <label className="field"><span>Topics / units</span><input value={draft.studyTopics ?? ''} placeholder="Ch. 4–6, derivatives…" onChange={event => patch({ studyTopics: event.target.value })} /></label>
+              <label className="field"><span>Weight</span><input value={draft.weight ?? ''} placeholder="20%" onChange={event => patch({ weight: event.target.value })} /></label>
+            </div>
+            <DetailChecklist entries={studyTasks} empty="No study tasks yet" onChange={studyTasks => patch({ studyTasks })} onAdd={addStudyTask} addLabel="Add study task" />
+          </section>}
+
+          {draft.type === 'Project' && <section className="detail-panel project-details">
+            <div className="detail-panel-head"><div><strong>Project plan</strong><span>Milestones appear as your progress toward the final due date.</span></div></div>
+            <label className="field"><span>Start date</span><DueDatePicker value={draft.startDate || draft.date} onChange={startDate => patch({ startDate })} /></label>
+            <MilestoneList milestones={milestones} onChange={milestones => patch({ milestones })} onAdd={addMilestone} />
+          </section>}
+
           <label className="field">
             <span>Notes</span>
             <textarea rows={3} value={draft.notes} placeholder="Chapter 4, submit on Gradescope…" onChange={event => patch({ notes: event.target.value })} />
@@ -1645,6 +1751,33 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
       </form>
     </Dialog>
   )
+}
+
+function DetailChecklist({ entries, empty, onChange, onAdd, addLabel }: { entries: ChecklistEntry[]; empty: string; onChange: (entries: ChecklistEntry[]) => void; onAdd: () => void; addLabel: string }) {
+  const update = (id: string, values: Partial<ChecklistEntry>) => onChange(entries.map(entry => entry.id === id ? { ...entry, ...values } : entry))
+  return <div className="detail-list">
+    {entries.length === 0 && <p className="detail-empty">{empty}</p>}
+    {entries.map(entry => <div className="detail-row" key={entry.id}>
+      <input type="checkbox" checked={entry.done} onChange={event => update(entry.id, { done: event.target.checked })} aria-label={`Mark ${entry.title || 'study task'} complete`} />
+      <input value={entry.title} placeholder="Study task" onChange={event => update(entry.id, { title: event.target.value })} />
+      <button type="button" className="detail-remove" onClick={() => onChange(entries.filter(current => current.id !== entry.id))} aria-label="Remove study task"><X /></button>
+    </div>)}
+    <button type="button" className="detail-add" onClick={onAdd}><Plus /> {addLabel}</button>
+  </div>
+}
+
+function MilestoneList({ milestones, onChange, onAdd }: { milestones: Milestone[]; onChange: (milestones: Milestone[]) => void; onAdd: () => void }) {
+  const update = (id: string, values: Partial<Milestone>) => onChange(milestones.map(milestone => milestone.id === id ? { ...milestone, ...values } : milestone))
+  return <div className="detail-list milestone-list">
+    {milestones.length === 0 && <p className="detail-empty">No milestones yet — add the important checkpoints.</p>}
+    {milestones.map(milestone => <div className="detail-row milestone-row" key={milestone.id}>
+      <input type="checkbox" checked={milestone.done} onChange={event => update(milestone.id, { done: event.target.checked })} aria-label={`Mark ${milestone.title || 'milestone'} complete`} />
+      <input value={milestone.title} placeholder="Milestone" onChange={event => update(milestone.id, { title: event.target.value })} />
+      <DueDatePicker value={milestone.date} onChange={date => update(milestone.id, { date })} />
+      <button type="button" className="detail-remove" onClick={() => onChange(milestones.filter(current => current.id !== milestone.id))} aria-label="Remove milestone"><X /></button>
+    </div>)}
+    <button type="button" className="detail-add" onClick={onAdd}><Plus /> Add milestone</button>
+  </div>
 }
 
 type CourseDialogProps = {
@@ -1959,7 +2092,78 @@ function AccountDialog({ onClose, required = false }: { onClose: () => void; req
   </Dialog>
 }
 
-function SettingsDialog({ prefs, onPrefs, onClose }: { prefs: Prefs; onPrefs: (prefs: Prefs) => void; onClose: () => void }) {
+function GoogleCalendarSettings({ onChanged }: { onChanged: () => void }) {
+  const [status, setStatus] = useState<{ configured: boolean; connected: boolean; email: string | null } | null>(null)
+  const [calendars, setCalendars] = useState<GoogleCalendarSummary[]>([])
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+
+  async function load() {
+    setMessage('')
+    const response = await fetch('/api/google-calendar/status', { credentials: 'include' })
+    if (!response.ok) return
+    const next = await response.json() as { configured: boolean; connected: boolean; email: string | null }
+    setStatus(next)
+    if (next.connected) {
+      const calendarsResponse = await fetch('/api/google-calendar/calendars', { credentials: 'include' })
+      const body = await calendarsResponse.json().catch(() => ({})) as { calendars?: GoogleCalendarSummary[]; error?: string }
+      if (calendarsResponse.ok) setCalendars(body.calendars ?? [])
+      else setMessage(body.error ?? 'Could not load your Google calendars')
+    }
+  }
+
+  useEffect(() => { void load() }, [])
+
+  async function toggle(id: string) {
+    const next = calendars.map(calendar => calendar.id === id ? { ...calendar, selected: !calendar.selected } : calendar)
+    setCalendars(next)
+    setBusy(true)
+    const response = await fetch('/api/google-calendar/calendars', {
+      method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ calendarIds: next.filter(calendar => calendar.selected).map(calendar => calendar.id) }),
+    })
+    setBusy(false)
+    if (!response.ok) { setMessage('Could not save that calendar selection'); await load(); return }
+    setMessage('Calendar selection saved.')
+    onChanged()
+  }
+
+  async function disconnect() {
+    if (!window.confirm('Disconnect this Google account and remove its events from this planner?')) return
+    setBusy(true)
+    await fetch('/api/google-calendar', { method: 'DELETE', credentials: 'include' })
+    setBusy(false)
+    setCalendars([])
+    setStatus(current => current ? { ...current, connected: false, email: null } : current)
+    onChanged()
+  }
+
+  return <section className="google-connect">
+    <div className="google-connect-head">
+      <div className="google-mark"><CalendarDays /></div>
+      <div><strong>School Google Calendar</strong><span>{status?.connected ? status.email : 'Bring professor calendars into your planner'}</span></div>
+      {status?.connected && <span className="google-live"><i /> Syncing</span>}
+    </div>
+
+    {!status && <div className="google-loading"><RefreshCw /> Checking connection…</div>}
+    {status && !status.configured && <div className="google-setup-note"><strong>Server setup needed</strong><span>Add Google OAuth credentials to enable school sign-in.</span></div>}
+    {status?.configured && !status.connected && <div className="google-connect-action"><p>Connect with your school account using read-only access. This planner cannot edit or delete Google events.</p><a className="google-button" href="/api/google-calendar/connect"><Link2 /> Connect school account</a></div>}
+    {status?.connected && <>
+      <div className="google-calendar-list">
+        {calendars.map(calendar => <label key={calendar.id} className="google-calendar-row">
+          <input type="checkbox" checked={Boolean(calendar.selected)} disabled={busy} onChange={() => void toggle(calendar.id)} />
+          <span className="google-calendar-color" style={{ background: calendar.backgroundColor ?? '#4285f4' }} />
+          <span><strong>{calendar.summary}</strong><small>{calendar.primary ? 'Primary calendar' : 'Shared calendar'}</small></span>
+          {calendar.selected && <Check />}
+        </label>)}
+        {!calendars.length && !message && <p className="google-empty">No readable calendars were returned by this account.</p>}
+      </div>
+      <div className="google-connect-foot"><span>{message || 'Changes from Google refresh automatically every five minutes.'}</span><button type="button" disabled={busy} onClick={() => void disconnect()}><Unplug /> Disconnect</button></div>
+    </>}
+  </section>
+}
+
+function SettingsDialog({ prefs, onPrefs, onGoogleChanged, onClose }: { prefs: Prefs; onPrefs: (prefs: Prefs) => void; onGoogleChanged: () => void; onClose: () => void }) {
   const { userTheme, setTheme } = useTheme()
   const themes: UserTheme[] = ['light', 'dark', 'system']
   const patchBreak = (id: string, values: Partial<SemesterBreak>) => onPrefs({ ...prefs, breaks: prefs.breaks.map(entry => entry.id === id ? { ...entry, ...values } : entry) })
@@ -1973,6 +2177,8 @@ function SettingsDialog({ prefs, onPrefs, onClose }: { prefs: Prefs; onPrefs: (p
       </header>
 
       <div className="dialog-body">
+        <GoogleCalendarSettings onChanged={onGoogleChanged} />
+
         <div className="field">
           <span>Appearance</span>
           <div className="segmented">
