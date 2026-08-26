@@ -1720,7 +1720,7 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
           </label>
 
           {draft.type === 'Test' && <section className="detail-panel test-details">
-            <div className="detail-panel-head"><div><strong>Study plan</strong><span>Keep the exam and preparation in one place.</span></div></div>
+            <div className="detail-panel-head">Study plan</div>
             <div className="field-row">
               <label className="field"><span>Topics / units</span><input value={draft.studyTopics ?? ''} placeholder="Ch. 4–6, derivatives…" onChange={event => patch({ studyTopics: event.target.value })} /></label>
               <label className="field"><span>Weight</span><input value={draft.weight ?? ''} placeholder="20%" onChange={event => patch({ weight: event.target.value })} /></label>
@@ -1729,7 +1729,7 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
           </section>}
 
           {draft.type === 'Project' && <section className="detail-panel project-details">
-            <div className="detail-panel-head"><div><strong>Project plan</strong><span>Milestones appear as your progress toward the final due date.</span></div></div>
+            <div className="detail-panel-head">Project plan</div>
             <label className="field"><span>Start date</span><DueDatePicker value={draft.startDate || draft.date} onChange={startDate => patch({ startDate })} /></label>
             <MilestoneList milestones={milestones} onChange={milestones => patch({ milestones })} onAdd={addMilestone} />
           </section>}
