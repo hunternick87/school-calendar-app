@@ -5,7 +5,8 @@ import { useTheme, type UserTheme } from '../components/theme-provider'
 import { authClient } from '../auth-client'
 
 export const Route = createFileRoute('/')({
-  // "today" comes from the loader so the server render and the hydrated client agree.
+  // This only seeds the first render; the browser corrects it to the viewer's
+  // local calendar date after hydration.
   loader: () => ({ today: isoOf(new Date()) }),
   component: Home,
 })
@@ -116,7 +117,8 @@ const rectOf = (el: HTMLElement): Rect => {
 }
 
 function Home() {
-  const { today: todayIso } = Route.useLoaderData()
+  const { today: serverTodayIso } = Route.useLoaderData()
+  const [todayIso, setTodayIso] = useState(serverTodayIso)
   const today = useMemo(() => parseISO(todayIso), [todayIso])
 
   const [courses, setCourses] = useState<Course[]>([])
@@ -127,7 +129,7 @@ function Home() {
   const [showClasses, setShowClasses] = useState(true)
   const [showDone, setShowDone] = useState(true)
   const [showSemesterWeeks, setShowSemesterWeeks] = useState(true)
-  const [prefs, setPrefs] = useState<Prefs>({ weekStart: 0, weekends: true, semesterStart: todayIso, teachingWeeks: 15, finalsWeeks: 1, breaks: [] })
+  const [prefs, setPrefs] = useState<Prefs>({ weekStart: 0, weekends: true, semesterStart: serverTodayIso, teachingWeeks: 15, finalsWeeks: 1, breaks: [] })
 
   const [mode, setMode] = useState<'calendar' | 'tasks'>('calendar')
   const [view, setView] = useState<View>('month')
@@ -153,6 +155,14 @@ function Home() {
   const [popup, setPopup] = useState<Popup | null>(null)
   const lastMonthScroll = useRef(0)
   const { data: sessionData } = authClient.useSession()
+
+  useEffect(() => {
+    const localTodayIso = isoOf(new Date())
+    setTodayIso(localTodayIso)
+    // Correct the untouched first-run semester default too, without changing
+    // an actual semester date the user has configured.
+    setPrefs(current => current.semesterStart === serverTodayIso ? { ...current, semesterStart: localTodayIso } : current)
+  }, [serverTodayIso])
 
   // Keep the first version private and practical: data stays on this device between refreshes.
   useEffect(() => {
