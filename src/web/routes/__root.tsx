@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { Outlet, createRootRouteWithContext, HeadContent, Scripts, ScriptOnce } from '@tanstack/react-router'
 import { getStoredTheme, ThemeProvider } from "../components/theme-provider";
 import appCss from "../index.css?url";
+import favicon from "../favicon.svg?url";
 import type { QueryClient } from '@tanstack/react-query'
 
 export const Route = createRootRouteWithContext<{
@@ -14,7 +15,10 @@ export const Route = createRootRouteWithContext<{
             { name: 'viewport', content: 'width=device-width, initial-scale=1' },
             { title: 'Coursework · Calendar' },
         ],
-        links: [ { rel: "stylesheet", href: appCss } ],
+        links: [
+            { rel: "stylesheet", href: appCss },
+            { rel: "icon", type: "image/svg+xml", href: favicon },
+        ],
     }),
     loader: async () => ({ _storedTheme: await getStoredTheme() }),
     component: RootComponent,
