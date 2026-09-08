@@ -28,4 +28,11 @@ export default defineConfig({
             "@": path.resolve(__dirname, "src/web"),
         },
     },
+    build: {
+    rollupOptions: {
+      output: {
+        assetFileNames: 'assets/index.css'
+      }
+    }
+  }
 })
