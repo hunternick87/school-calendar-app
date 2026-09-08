@@ -1,4 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, ExternalLink, Link2, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, RefreshCw, Search, Settings, SquarePen, Trash2, Unplug, UsersRound, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme, type UserTheme } from '../components/theme-provider'
@@ -66,6 +67,26 @@ type ManualSchedule = { id: string; name: string; courses: Course[] }
 type PlannerSnapshot = { courses: Course[]; items: Item[]; prefs: Prefs; manualSchedules?: ManualSchedule[] }
 type SharedSchedule = { userId: string; name: string; courses: Course[] }
 type SharedRecipient = { userId: string; name: string }
+
+type GoogleCalendarData = { calendars: GoogleCalendarSummary[]; events: GoogleEventPayload[] }
+
+const fetchGoogleEvents = async (): Promise<GoogleCalendarData> => {
+  const response = await fetch('/api/google-calendar/events', { credentials: 'include' })
+  if (!response.ok) throw new Error('Could not load Google Calendar events')
+  return response.json() as Promise<GoogleCalendarData>
+}
+
+const fetchSharedSchedules = async (): Promise<{ incoming: SharedSchedule[]; outgoing: SharedRecipient[] }> => {
+  const response = await fetch('/api/class-schedules', { credentials: 'include' })
+  if (!response.ok) throw new Error('Could not load shared schedules')
+  return response.json() as Promise<{ incoming: SharedSchedule[]; outgoing: SharedRecipient[] }>
+}
+
+const fetchPlanner = async (): Promise<{ data: PlannerSnapshot | null }> => {
+  const response = await fetch('/api/planner', { credentials: 'include' })
+  if (!response.ok) throw new Error('Could not load your planner')
+  return response.json() as Promise<{ data: PlannerSnapshot | null }>
+}
 
 /* ---------- date + format helpers ---------- */
 
@@ -175,7 +196,6 @@ function Home() {
   const [sharedSchedules, setSharedSchedules] = useState<SharedSchedule[]>([])
   const [sharedWith, setSharedWith] = useState<SharedRecipient[]>([])
   const [shownFriends, setShownFriends] = useState<string[]>([])
-  const [peopleLoading, setPeopleLoading] = useState(false)
   const [manualSchedules, setManualSchedules] = useState<ManualSchedule[]>([])
   const [manualPersonOpen, setManualPersonOpen] = useState(false)
   const [manualCourseDraft, setManualCourseDraft] = useState<{ scheduleId: string; state: { draft: Course; isNew: boolean } } | null>(null)
@@ -186,6 +206,36 @@ function Home() {
   const [googleCourses, setGoogleCourses] = useState<Course[]>([])
   const lastMonthScroll = useRef(0)
   const { data: sessionData } = authClient.useSession()
+  const queryClient = useQueryClient()
+
+  const googleEventsQuery = useQuery({
+    queryKey: ['google-calendar-events', sessionData?.user?.id],
+    queryFn: fetchGoogleEvents,
+    enabled: Boolean(sessionData?.user),
+    // Google is the only remote, read-only live feed in the calendar. Polling
+    // avoids a stale view while the planner stays open.
+    staleTime: 5 * 60_000,
+    refetchInterval: 5 * 60_000,
+    refetchIntervalInBackground: false,
+  })
+
+  const peopleQuery = useQuery({
+    queryKey: ['shared-schedules', sessionData?.user?.id],
+    queryFn: fetchSharedSchedules,
+    enabled: Boolean(peopleOpen && sessionData?.user),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+  })
+
+  const plannerQuery = useQuery({
+    queryKey: ['planner', sessionData?.user?.id],
+    queryFn: fetchPlanner,
+    enabled: storageReady && Boolean(sessionData?.user),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+  })
 
   useEffect(() => {
     const localTodayIso = isoOf(new Date())
@@ -218,27 +268,15 @@ function Home() {
     localStorage.setItem('studio-schedule:manual-schedules', JSON.stringify(manualSchedules))
   }, [courses, items, prefs, manualSchedules, storageReady])
 
-  async function loadPeople() {
-    setPeopleLoading(true)
-    try {
-      const response = await fetch('/api/class-schedules', { credentials: 'include' })
-      if (!response.ok) throw new Error('Could not load shared schedules')
-      const data = await response.json() as { incoming: SharedSchedule[]; outgoing: SharedRecipient[] }
-      setSharedSchedules(data.incoming)
-      setSharedWith(data.outgoing)
-      setShownFriends(current => current.filter(id => data.incoming.some(schedule => schedule.userId === id)))
-    } finally {
-      setPeopleLoading(false)
-    }
-  }
-
   useEffect(() => {
-    if (peopleOpen && sessionData?.user) void loadPeople()
-  }, [peopleOpen, sessionData?.user?.id])
+    if (!peopleQuery.data) return
+    setSharedSchedules(peopleQuery.data.incoming)
+    setSharedWith(peopleQuery.data.outgoing)
+    setShownFriends(current => current.filter(id => peopleQuery.data!.incoming.some(schedule => schedule.userId === id)))
+  }, [peopleQuery.data])
 
-  // When an account first opens an empty planner, safely seed it from the
-  // browser copy. Existing cloud data always wins, so another device cannot
-  // accidentally be overwritten at sign-in.
+  // Cloud state is refreshed every minute while the planner is visible. The
+  // browser copy seeds an empty account; existing cloud data always wins.
   useEffect(() => {
     if (!storageReady) return
     if (!sessionData?.user) {
@@ -246,30 +284,19 @@ function Home() {
       setSyncState('local')
       return
     }
-
-    let cancelled = false
-    setSyncState('syncing')
-    fetch('/api/planner', { credentials: 'include' })
-      .then(async response => {
-        if (!response.ok) throw new Error('Could not load your planner')
-        return response.json() as Promise<{ data: PlannerSnapshot | null }>
-      })
-      .then(payload => {
-        if (cancelled) return
-        if (payload.data) {
-          setCourses(payload.data.courses.map(normalizeCourse))
-          setItems(payload.data.items.map(normalizeItem))
-          setPrefs(current => ({ ...current, ...payload.data!.prefs }))
-          setManualSchedules(payload.data.manualSchedules ?? [])
-          setSyncState('saved')
-        } else {
-          setSyncState('syncing')
-        }
-        setCloudReady(true)
-      })
-      .catch(() => { if (!cancelled) setSyncState('offline') })
-    return () => { cancelled = true }
-  }, [storageReady, sessionData?.user?.id])
+    if (plannerQuery.isError) { setSyncState('offline'); return }
+    if (!plannerQuery.data) { setSyncState('syncing'); return }
+    if (plannerQuery.data.data) {
+      setCourses(plannerQuery.data.data.courses.map(normalizeCourse))
+      setItems(plannerQuery.data.data.items.map(normalizeItem))
+      setPrefs(current => ({ ...current, ...plannerQuery.data!.data!.prefs }))
+      setManualSchedules(plannerQuery.data.data.manualSchedules ?? [])
+      setSyncState('saved')
+    } else {
+      setSyncState('syncing')
+    }
+    setCloudReady(true)
+  }, [storageReady, sessionData?.user?.id, plannerQuery.data, plannerQuery.isError])
 
   useEffect(() => {
     if (!storageReady || !cloudReady || !sessionData?.user) return
@@ -289,11 +316,9 @@ function Home() {
     return () => window.clearTimeout(save)
   }, [courses, items, prefs, manualSchedules, storageReady, cloudReady, sessionData?.user?.id])
 
-  async function syncGoogleEvents() {
-    if (!sessionData?.user) return
-    const response = await fetch('/api/google-calendar/events', { credentials: 'include' })
-    if (!response.ok) return
-    const data = await response.json() as { calendars: GoogleCalendarSummary[]; events: GoogleEventPayload[] }
+  useEffect(() => {
+    const data = googleEventsQuery.data
+    if (!data) return
     setGoogleCourses(data.calendars.map(calendar => ({ id: `google:${calendar.id}`, code: calendar.summary, name: 'Google Calendar', color: calendar.backgroundColor ?? '#4285f4', meetings: [], external: true })))
     setGoogleItems(data.events.flatMap(event => {
       const startValue = event.start?.dateTime ?? event.start?.date
@@ -309,13 +334,10 @@ function Home() {
         location: event.location, sourceUrl: event.htmlLink,
       }]
     }))
-  }
+  }, [googleEventsQuery.data])
 
   useEffect(() => {
     if (!sessionData?.user) { setGoogleItems([]); setGoogleCourses([]); return }
-    void syncGoogleEvents()
-    const timer = window.setInterval(() => void syncGoogleEvents(), 5 * 60_000)
-    return () => window.clearInterval(timer)
   }, [sessionData?.user?.id])
 
   useEffect(() => {
@@ -587,7 +609,7 @@ function Home() {
         manualSchedules={manualSchedules}
         sharedWith={sharedWith}
         selected={shownFriends}
-        loading={peopleLoading}
+        loading={peopleQuery.isLoading || peopleQuery.isFetching}
         onClose={() => setPeopleOpen(false)}
         onToggle={userId => setShownFriends(current => current.includes(userId) ? current.filter(id => id !== userId) : [...current, userId])}
         onAddManual={() => setManualPersonOpen(true)}
@@ -597,12 +619,12 @@ function Home() {
           const response = await fetch('/api/class-schedules/shares', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) })
           const body = await response.json().catch(() => ({})) as { error?: string }
           if (!response.ok) throw new Error(body.error ?? 'Could not share your schedule')
-          await loadPeople()
+          await queryClient.invalidateQueries({ queryKey: ['shared-schedules', sessionData?.user?.id] })
         }}
         onRevoke={async userId => {
           const response = await fetch(`/api/class-schedules/shares/${encodeURIComponent(userId)}`, { method: 'DELETE', credentials: 'include' })
           if (!response.ok) throw new Error('Could not remove this share')
-          await loadPeople()
+          await queryClient.invalidateQueries({ queryKey: ['shared-schedules', sessionData?.user?.id] })
         }}
       />}
 
@@ -656,7 +678,7 @@ function Home() {
       />}
       {manualPersonOpen && <ManualPersonDialog onClose={() => setManualPersonOpen(false)} onSave={name => { const scheduleId = `manual-${Date.now()}`; setManualSchedules(current => [...current, { id: scheduleId, name, courses: [] }]); setManualPersonOpen(false); setManualCourseDraft({ scheduleId, state: { isNew: true, draft: newCourse(manualSchedules.flatMap(schedule => schedule.courses).length) } }) }} />}
 
-      {settingsOpen && <SettingsDialog prefs={prefs} onPrefs={setPrefs} onGoogleChanged={() => void syncGoogleEvents()} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsDialog prefs={prefs} onPrefs={setPrefs} onGoogleChanged={() => void queryClient.invalidateQueries({ queryKey: ['google-calendar-events', sessionData?.user?.id] })} onClose={() => setSettingsOpen(false)} />}
       {!sessionData?.user && <AccountDialog required onClose={() => undefined} />}
       {accountOpen && sessionData?.user && <AccountDialog onClose={() => setAccountOpen(false)} />}
     </div>
