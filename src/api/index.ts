@@ -1,7 +1,7 @@
 // src/api/index.ts
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 import { auth } from '../auth'
 import { _db } from '../db'
 import { classScheduleShare, plannerState, user } from '../db/schema'
@@ -19,6 +19,48 @@ async function requireUser(c: Context) {
   const session = await auth.api.getSession({ headers: c.req.raw.headers })
   return session?.user ?? null
 }
+
+// Keep the authorization decision on the server. Hiding the page in the UI is
+// only a convenience; it must never be the thing that protects admin data.
+const ADMIN_USERNAME = 'nick'
+
+function isAdmin(currentUser: Awaited<ReturnType<typeof requireUser>>) {
+  return currentUser?.username?.toLowerCase() === ADMIN_USERNAME
+}
+
+api.get('/admin/users', async (c) => {
+  const currentUser = await requireUser(c)
+  if (!currentUser) return c.json({ error: 'Sign in required' }, 401)
+  if (!isAdmin(currentUser)) return c.json({ error: 'Administrator access required' }, 403)
+
+  const accounts = await _db.select({
+    id: user.id,
+    username: user.username,
+    displayUsername: user.displayUsername,
+    name: user.name,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  }).from(user).orderBy(desc(user.createdAt))
+  const accountIds = accounts.map(account => account.id)
+  const plannerRows = accountIds.length
+    ? await _db.select({ userId: plannerState.userId, updatedAt: plannerState.updatedAt }).from(plannerState).where(inArray(plannerState.userId, accountIds))
+    : []
+  const plannerByUserId = new Map(plannerRows.map(row => [row.userId, row]))
+
+  return c.json({
+    users: accounts.map(account => {
+      const planner = plannerByUserId.get(account.id)
+      return {
+        id: account.id,
+        username: account.displayUsername ?? account.username ?? account.name,
+        createdAt: account.createdAt.toISOString(),
+        updatedAt: account.updatedAt.toISOString(),
+        hasPlanner: Boolean(planner),
+        plannerUpdatedAt: planner?.updatedAt.toISOString() ?? null,
+      }
+    }),
+  })
+})
 
 api.get('/planner', async (c) => {
   const currentUser = await requireUser(c)

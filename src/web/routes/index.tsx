@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, ExternalLink, Link2, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, RefreshCw, Search, Settings, SquarePen, Trash2, Unplug, UsersRound, X } from 'lucide-react'
+import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, ExternalLink, Link2, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, RefreshCw, Search, Settings, ShieldCheck, SquarePen, Trash2, Unplug, UsersRound, X } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme, type UserTheme } from '../components/theme-provider'
 import { authClient } from '../auth-client'
@@ -158,6 +159,7 @@ type CalendarProps = {
   onOpenMeeting: (meeting: Meeting, el: HTMLElement) => void
   onOpenDay: (date: Date, el: HTMLElement) => void
   onPickDay: (date: Date, view?: View) => void
+  onShift: (direction: number) => void
   showSemesterWeeks: boolean
 }
 
@@ -244,6 +246,16 @@ function Home() {
     // an actual semester date the user has configured.
     setPrefs(current => current.semesterStart === serverTodayIso ? { ...current, semesterStart: localTodayIso } : current)
   }, [serverTodayIso])
+
+  // The sidebar is useful as a persistent rail on larger screens, but it
+  // should start out of the way on a phone where it would cover the calendar.
+  useEffect(() => {
+    const mobile = window.matchMedia('(max-width: 640px)')
+    const update = () => setSidebarOpen(!mobile.matches)
+    update()
+    mobile.addEventListener('change', update)
+    return () => mobile.removeEventListener('change', update)
+  }, [])
 
   // Keep the first version private and practical: data stays on this device between refreshes.
   useEffect(() => {
@@ -497,6 +509,7 @@ function Home() {
     onOpenMeeting: (meeting, el) => setPopup({ kind: 'meeting', meeting, rect: rectOf(el) }),
     onOpenDay: (date, el) => setPopup({ kind: 'day', date, rect: rectOf(el) }),
     onPickDay: jump,
+    onShift: shift,
     showSemesterWeeks,
   }
 
@@ -534,6 +547,7 @@ function Home() {
       />
 
       <div className="gc-body">
+        {sidebarOpen && <button className="sidebar-scrim" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
         <aside className={`gc-sidebar ${sidebarOpen ? '' : 'is-collapsed'}`}>
           <div className="sidebar-inner">
             <CreateButton
@@ -603,6 +617,10 @@ function Home() {
                 : <TimeGrid {...calendarProps} single={view === 'day'} />}
         </main>
       </div>
+
+      <button className="mobile-create" onClick={() => openCreate(cursor, null, 'Assignment')} aria-label="Create coursework" title="Create coursework">
+        <Plus />
+      </button>
 
       {peopleOpen && <PeoplePanel
         schedules={sharedSchedules}
@@ -764,6 +782,7 @@ type TopBarProps = {
 function TopBar({ title, dateMark, mode, view, query, sidebarOpen, onToggleSidebar, onToday, onShift, onMode, onView, onQuery, onSettings, peopleOpen, onPeople, accountName, syncState, onAccount }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const menuRef = useDismiss<HTMLDivElement>(menuOpen, () => setMenuOpen(false))
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -809,8 +828,8 @@ function TopBar({ title, dateMark, mode, view, query, sidebarOpen, onToggleSideb
           {query && <button className="icon-btn sm" onClick={() => onQuery('')} aria-label="Clear search"><X /></button>}
         </div>
 
-        <button className="icon-btn" onClick={onSettings} aria-label="Settings" title="Settings"><Settings /></button>
-        <button className={`icon-btn people-button ${peopleOpen ? 'is-active' : ''}`} onClick={onPeople} aria-label="People and shared schedules" title="People and shared schedules"><UsersRound /></button>
+        <button className="icon-btn utility-control" onClick={onSettings} aria-label="Settings" title="Settings"><Settings /></button>
+        <button className={`icon-btn people-button utility-control ${peopleOpen ? 'is-active' : ''}`} onClick={onPeople} aria-label="People and shared schedules" title="People and shared schedules"><UsersRound /></button>
 
         {mode === 'calendar' && <div className="view-menu" ref={menuRef}>
           <button className="view-btn" onClick={() => setMenuOpen(open => !open)}>
@@ -836,10 +855,22 @@ function TopBar({ title, dateMark, mode, view, query, sidebarOpen, onToggleSideb
           </button>
         </div>
 
-        <button className={`account-button is-${syncState}`} onClick={onAccount} title={accountName ? `Signed in as ${accountName}` : 'Sign in to sync'}>
+        <button className={`account-button utility-control is-${syncState}`} onClick={onAccount} title={accountName ? `Signed in as ${accountName}` : 'Sign in to sync'}>
           <span className="sync-dot" aria-hidden="true" />
           <span>{accountName ? accountName.slice(0, 2).toUpperCase() : 'IN'}</span>
         </button>
+      </div>
+
+      <div className="mobile-actions">
+        <button className="icon-btn" onClick={() => setMobileMenuOpen(open => !open)} aria-label="More options" aria-expanded={mobileMenuOpen}><MoreVertical /></button>
+        {mobileMenuOpen && <div className="mobile-action-menu">
+          <button onClick={() => { onMode('calendar'); setMobileMenuOpen(false) }}><CalendarDays /> Calendar</button>
+          <button onClick={() => { onMode('tasks'); setMobileMenuOpen(false) }}><CircleCheckBig /> Tasks</button>
+          <button onClick={() => { openSearch(); setMobileMenuOpen(false) }}><Search /> Search</button>
+          <button onClick={() => { onPeople(); setMobileMenuOpen(false) }}><UsersRound /> People</button>
+          <button onClick={() => { onSettings(); setMobileMenuOpen(false) }}><Settings /> Settings</button>
+          <button onClick={() => { onAccount(); setMobileMenuOpen(false) }}><ShieldCheck /> {accountName ? 'Account' : 'Sign in'}</button>
+        </div>}
       </div>
     </header>
   )
@@ -1077,7 +1108,7 @@ function semesterWeekLabel(day: Date, prefs: Prefs) {
   return finalWeek <= prefs.finalsWeeks ? (prefs.finalsWeeks === 1 ? 'Finals week' : `Finals week ${finalWeek}`) : null
 }
 
-function MonthView({ today, cursor, prefs, itemsByDate, courseById, onCreate, onOpenItem, onOpenDay, onPickDay, showSemesterWeeks }: CalendarProps) {
+function MonthView({ today, cursor, prefs, itemsByDate, courseById, onCreate, onOpenItem, onOpenDay, onPickDay, onShift, showSemesterWeeks }: CalendarProps) {
   const gridStart = startOfWeek(new Date(cursor.getFullYear(), cursor.getMonth(), 1), prefs.weekStart)
   const monthEnd = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0)
   const weeks = Math.ceil((daysBetween(gridStart, monthEnd) + 1) / 7)
@@ -1088,6 +1119,7 @@ function MonthView({ today, cursor, prefs, itemsByDate, courseById, onCreate, on
   // Chips per cell follow the row height so the grid never scrolls, the way Google's month grid works.
   const gridRef = useRef<HTMLDivElement>(null)
   const [rowHeight, setRowHeight] = useState(124)
+  const swipeStart = useRef<number | null>(null)
   useEffect(() => {
     const element = gridRef.current
     if (!element) return
@@ -1098,7 +1130,17 @@ function MonthView({ today, cursor, prefs, itemsByDate, courseById, onCreate, on
   const maxChips = Math.max(1, Math.floor((rowHeight - 32) / 23))
 
   return (
-    <div className="month" style={{ '--cols': headers.length } as React.CSSProperties}>
+    <div
+      className="month"
+      style={{ '--cols': headers.length } as React.CSSProperties}
+      onTouchStart={event => { swipeStart.current = event.changedTouches[0]?.clientX ?? null }}
+      onTouchEnd={event => {
+        const start = swipeStart.current
+        const end = event.changedTouches[0]?.clientX
+        swipeStart.current = null
+        if (start !== null && end !== undefined && Math.abs(end - start) > 56) onShift(end < start ? 1 : -1)
+      }}
+    >
       <div className="month-head">
         {headers.map(day => <span key={day}>{WEEKDAYS[day]}</span>)}
       </div>
@@ -1698,7 +1740,7 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
   }
 
   return (
-    <Dialog onClose={onClose} floating>
+    <Dialog onClose={onClose} scrollable>
       <form onSubmit={submit}>
         <header className="dialog-head">
           <h2>{state.isNew ? 'Add coursework' : 'Edit coursework'}</h2>
@@ -2094,6 +2136,7 @@ function AccountDialog({ onClose, required = false }: { onClose: () => void; req
       <div className="dialog-body account-body">
         <div className="account-identity"><div className="account-monogram">{name.slice(0, 2).toUpperCase()}</div><div><strong>{name}</strong><span>Username account</span></div></div>
         <p className="account-note">Your planner is saved to this account on this server. Changes sync automatically while you are signed in.</p>
+        {sessionData.user.username?.toLowerCase() === 'nick' && <Link className="admin-link" to="/admin"><ShieldCheck /> Open admin console</Link>}
       </div>
       <footer className="dialog-foot"><button type="button" className="ghost-btn danger" onClick={signOut} disabled={busy}>Sign out</button><div className="spacer" /><button type="button" className="primary-btn" onClick={onClose}>Done</button></footer>
     </Dialog>

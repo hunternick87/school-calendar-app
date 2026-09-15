@@ -10,12 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AdminRouteImport } from './routes/admin'
 import { Route as DemoApiFuncRouteImport } from './routes/demo/apiFunc'
 import { Route as DemoServerFuncRouteImport } from './routes/demo/serverFunc'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminRoute = AdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DemoApiFuncRoute = DemoApiFuncRouteImport.update({
@@ -31,30 +37,34 @@ const DemoServerFuncRoute = DemoServerFuncRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/admin': typeof AdminRoute
   '/demo/apiFunc': typeof DemoApiFuncRoute
   '/demo/serverFunc': typeof DemoServerFuncRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/admin': typeof AdminRoute
   '/demo/apiFunc': typeof DemoApiFuncRoute
   '/demo/serverFunc': typeof DemoServerFuncRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/admin': typeof AdminRoute
   '/demo/apiFunc': typeof DemoApiFuncRoute
   '/demo/serverFunc': typeof DemoServerFuncRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/demo/apiFunc' | '/demo/serverFunc'
+  fullPaths: '/' | '/admin' | '/demo/apiFunc' | '/demo/serverFunc'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/demo/apiFunc' | '/demo/serverFunc'
-  id: '__root__' | '/' | '/demo/apiFunc' | '/demo/serverFunc'
+  to: '/' | '/admin' | '/demo/apiFunc' | '/demo/serverFunc'
+  id: '__root__' | '/' | '/admin' | '/demo/apiFunc' | '/demo/serverFunc'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AdminRoute: typeof AdminRoute
   DemoApiFuncRoute: typeof DemoApiFuncRoute
   DemoServerFuncRoute: typeof DemoServerFuncRoute
 }
@@ -66,6 +76,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin': {
+      id: '/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AdminRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/demo/apiFunc': {
@@ -87,6 +104,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AdminRoute: AdminRoute,
   DemoApiFuncRoute: DemoApiFuncRoute,
   DemoServerFuncRoute: DemoServerFuncRoute,
 }
