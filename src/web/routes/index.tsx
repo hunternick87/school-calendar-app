@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, ExternalLink, Link2, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, RefreshCw, Search, Settings, ShieldCheck, SquarePen, Trash2, Unplug, UsersRound, X } from 'lucide-react'
+import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, ExternalLink, Flag, Link2, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, RefreshCw, Search, Settings, ShieldCheck, SquarePen, StickyNote, Trash2, Unplug, UsersRound, X } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme, type UserTheme } from '../components/theme-provider'
@@ -13,7 +13,7 @@ export const Route = createFileRoute('/')({
   component: Home,
 })
 
-type ItemType = 'Assignment' | 'Test' | 'Project'
+type ItemType = 'Assignment' | 'Test' | 'Project' | 'Class Note'
 type View = 'month' | 'week' | 'day' | 'schedule'
 type ChecklistEntry = { id: string; title: string; done: boolean }
 type Milestone = ChecklistEntry & { date: string }
@@ -58,6 +58,8 @@ type Item = {
   milestones?: Milestone[]
 }
 
+type CalendarItem = Item & { milestone?: Milestone; project?: Item }
+
 type GoogleCalendarSummary = { id: string; summary: string; backgroundColor?: string; primary?: boolean; selected?: boolean }
 type GoogleEventPayload = { id: string; summary?: string; description?: string; location?: string; htmlLink?: string; calendarId: string; calendarName: string; color: string; start?: { date?: string; dateTime?: string }; end?: { date?: string; dateTime?: string } }
 
@@ -94,7 +96,7 @@ const fetchPlanner = async (): Promise<{ data: PlannerSnapshot | null }> => {
 const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
 const WEEKDAY_INITIALS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
-const ITEM_TYPES: ItemType[] = ['Assignment', 'Test', 'Project']
+const ITEM_TYPES: ItemType[] = ['Assignment', 'Test', 'Project', 'Class Note']
 const HOUR_HEIGHT = 48
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -109,6 +111,7 @@ const minutesOf = (v: string) => { const [h, m] = v.split(':').map(Number); retu
 const detailId = () => `detail-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
 
 function normalizeItem(item: Item): Item {
+  if (item.type === 'Class Note') return { ...item, done: false }
   if (item.type === 'Test') return { ...item, studyTopics: item.studyTopics ?? '', studyTasks: item.studyTasks ?? [], weight: item.weight ?? '' }
   if (item.type === 'Project') return { ...item, startDate: item.startDate ?? '', milestones: item.milestones ?? [] }
   return item
@@ -143,7 +146,7 @@ const PALETTE = ['#039be5', '#d93025', '#0b8043', '#8e24aa', '#ef6c00', '#3f51b5
 
 type Rect = { top: number; left: number; bottom: number; right: number; width: number; height: number }
 type Popup =
-  | { kind: 'item'; rect: Rect; item: Item }
+  | { kind: 'item'; rect: Rect; item: CalendarItem }
   | { kind: 'meeting'; rect: Rect; meeting: Meeting }
   | { kind: 'day'; rect: Rect; date: Date }
 
@@ -151,11 +154,11 @@ type CalendarProps = {
   today: Date
   cursor: Date
   prefs: Prefs
-  itemsByDate: Map<string, Item[]>
+  itemsByDate: Map<string, CalendarItem[]>
   courseById: Map<string, Course>
   meetingsOn: (date: Date) => Meeting[]
   onCreate: (date: Date, minutes: number | null) => void
-  onOpenItem: (item: Item, el: HTMLElement) => void
+  onOpenItem: (item: CalendarItem, el: HTMLElement) => void
   onOpenMeeting: (meeting: Meeting, el: HTMLElement) => void
   onOpenDay: (date: Date, el: HTMLElement) => void
   onPickDay: (date: Date, view?: View) => void
@@ -363,22 +366,39 @@ function Home() {
   const courseById = useMemo(() => new Map([...courses, ...googleCourses].map(course => [course.id, course])), [courses, googleCourses])
 
   const visibleItems = useMemo(
-    () => items.filter(item => !hiddenCourses.includes(item.courseId) && !hiddenTypes.includes(item.type) && (showDone || !item.done)),
+    () => items.filter(item => !hiddenCourses.includes(item.courseId) && !hiddenTypes.includes(item.type) && (item.type === 'Class Note' || showDone || !item.done)),
     [items, hiddenCourses, hiddenTypes, showDone],
   )
 
   const calendarItems = useMemo(() => [...visibleItems, ...googleItems], [visibleItems, googleItems])
 
   const itemsByDate = useMemo(() => {
-    const map = new Map<string, Item[]>()
+    const map = new Map<string, CalendarItem[]>()
     for (const item of calendarItems) {
       const bucket = map.get(item.date)
       if (bucket) bucket.push(item)
       else map.set(item.date, [item])
+      if (item.type !== 'Project' || item.external) continue
+      for (const milestone of item.milestones ?? []) {
+        if (!milestone.title.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(milestone.date) || (!showDone && milestone.done)) continue
+        const entry: CalendarItem = {
+          ...item,
+          id: `${item.id}:milestone:${milestone.id}`,
+          title: milestone.title.trim(),
+          date: milestone.date,
+          minutes: null,
+          done: milestone.done,
+          milestone,
+          project: item,
+        }
+        const milestoneBucket = map.get(milestone.date)
+        if (milestoneBucket) milestoneBucket.push(entry)
+        else map.set(milestone.date, [entry])
+      }
     }
     for (const bucket of map.values()) bucket.sort((a, b) => (a.minutes ?? -1) - (b.minutes ?? -1) || a.title.localeCompare(b.title))
     return map
-  }, [calendarItems])
+  }, [calendarItems, showDone])
 
   function meetingsOn(date: Date): Meeting[] {
     if (!showClasses) return []
@@ -461,6 +481,15 @@ function Home() {
     setItems(current => current.map(item => item.id === id ? { ...item, done: !item.done } : item))
     setPopup(current => current?.kind === 'item' && current.item.id === id
       ? { ...current, item: { ...current.item, done: !current.item.done } }
+      : current)
+  }
+
+  function toggleMilestone(projectId: string, milestoneId: string) {
+    setItems(current => current.map(item => item.id === projectId
+      ? { ...item, milestones: (item.milestones ?? []).map(milestone => milestone.id === milestoneId ? { ...milestone, done: !milestone.done } : milestone) }
+      : item))
+    setPopup(current => current?.kind === 'item' && current.item.project?.id === projectId && current.item.milestone?.id === milestoneId
+      ? { ...current, item: { ...current.item, done: !current.item.done, milestone: { ...current.item.milestone, done: !current.item.milestone.done } } }
       : current)
   }
 
@@ -605,7 +634,7 @@ function Home() {
               ? <TaskBoard
                 today={today}
                 courses={courses.filter(course => !hiddenCourses.includes(course.id))}
-                items={visibleItems}
+                items={visibleItems.filter(item => item.type !== 'Class Note')}
                 onAdd={courseId => openCreate(today, null, 'Assignment', courseId)}
                 onToggle={toggleDone}
                 onOpen={item => setEditor({ isNew: false, draft: item })}
@@ -657,6 +686,7 @@ function Home() {
             meetingsOn={meetingsOn}
             onClose={() => setPopup(null)}
             onToggleDone={toggleDone}
+            onToggleMilestone={toggleMilestone}
             onDelete={deleteItem}
             onEdit={item => { setPopup(null); setEditor({ isNew: false, draft: item }) }}
             onEditCourse={course => { setPopup(null); setCourseDraft({ isNew: false, draft: course }) }}
@@ -903,7 +933,7 @@ type MiniProps = {
   cursor: Date
   month: Date
   weekStart: number
-  itemsByDate: Map<string, Item[]>
+  itemsByDate: Map<string, CalendarItem[]>
   onMonth: (direction: number) => void
   onPick: (date: Date) => void
 }
@@ -972,7 +1002,7 @@ function CourseList({ courses, items, hidden, onToggle, onOnly, onAll, onEdit, o
       {open && (
         <div className="side-list">
           {courses.map(course => {
-            const openItems = items.filter(item => item.courseId === course.id && !item.done).length
+            const openItems = items.filter(item => item.courseId === course.id && item.type !== 'Class Note' && !item.done).length
             const checked = !hidden.includes(course.id)
             return (
               <div className={`cal-row ${checked ? '' : 'is-off'}`} key={course.id}>
@@ -1019,7 +1049,7 @@ function FilterList({ hiddenTypes, showClasses, showDone, showSemesterWeeks, onT
   const rows: Array<{ label: string; color: string; checked: boolean; onChange: () => void }> = [
     { label: 'Class meetings', color: '#7f8489', checked: showClasses, onChange: onClasses },
     { label: 'Semester weeks', color: '#7192d6', checked: showSemesterWeeks, onChange: onSemesterWeeks },
-    ...ITEM_TYPES.map(type => ({ label: `${type}s`, color: TYPE_COLORS[type], checked: !hiddenTypes.includes(type), onChange: () => onType(type) })),
+    ...ITEM_TYPES.map(type => ({ label: type === 'Class Note' ? 'Class notes' : `${type}s`, color: TYPE_COLORS[type], checked: !hiddenTypes.includes(type), onChange: () => onType(type) })),
     { label: 'Completed work', color: '#5f6368', checked: showDone, onChange: onDone },
   ]
 
@@ -1047,7 +1077,7 @@ function FilterList({ hiddenTypes, showClasses, showDone, showSemesterWeeks, onT
   )
 }
 
-const TYPE_COLORS: Record<ItemType, string> = { Assignment: '#8ab4f8', Test: '#f28b82', Project: '#fdd663' }
+const TYPE_COLORS: Record<ItemType, string> = { Assignment: '#8ab4f8', Test: '#f28b82', Project: '#fdd663', 'Class Note': '#81c9ad' }
 
 function breakOn(date: Date, prefs: Prefs) {
   const iso = isoOf(date)
@@ -1067,7 +1097,7 @@ function termInfo(today: Date, prefs: Prefs) {
 
 function TermFooter({ today, items, prefs }: { today: Date; items: Item[]; prefs: Prefs }) {
   const term = termInfo(today, prefs)
-  const openItems = items.filter(item => !item.done && item.date >= isoOf(today)).length
+  const openItems = items.filter(item => item.type !== 'Class Note' && !item.done && item.date >= isoOf(today)).length
 
   return (
     <footer className="term">
@@ -1083,16 +1113,18 @@ function TermFooter({ today, items, prefs }: { today: Date; items: Item[]; prefs
 
 /* ---------- calendar views ---------- */
 
-function EventChip({ item, course, onOpen, showTime = true }: { item: Item; course?: Course; onOpen: (item: Item, el: HTMLElement) => void; showTime?: boolean }) {
+function EventChip({ item, course, onOpen, showTime = true }: { item: CalendarItem; course?: Course; onOpen: (item: CalendarItem, el: HTMLElement) => void; showTime?: boolean }) {
   const color = course?.color ?? '#5f6368'
   return (
     <button
-      className={`chip ${item.done ? 'is-done' : ''}`}
+      className={`chip ${item.done ? 'is-done' : ''} ${item.type === 'Class Note' ? 'is-note' : ''} ${item.milestone ? 'is-milestone' : ''}`}
       style={{ '--chip': color } as React.CSSProperties}
-      title={`${course?.code ?? 'Course'} · ${item.title}`}
+      title={item.milestone ? `Milestone · ${item.project?.title} · ${item.title}` : `${item.type === 'Class Note' ? 'Class note · ' : ''}${course?.code ?? 'Course'} · ${item.title}`}
       onClick={event => { event.stopPropagation(); onOpen(item, event.currentTarget) }}
     >
       {item.done && <Check className="chip-check" />}
+      {item.milestone && <Flag className="chip-note" aria-label="Project milestone" />}
+      {item.type === 'Class Note' && <StickyNote className="chip-note" aria-label="Class note" />}
       {showTime && item.minutes !== null && <span className="chip-time">{timeLabel(item.minutes)}</span>}
       <span className="chip-title">{item.title}</span>
     </button>
@@ -1276,7 +1308,7 @@ function TimeGrid({ today, cursor, prefs, itemsByDate, courseById, meetingsOn, o
 
           {days.map(day => {
             const timed = (itemsByDate.get(isoOf(day)) ?? []).filter(item => item.minutes !== null)
-            const blocks: Array<Block<{ kind: 'item'; item: Item } | { kind: 'meeting'; meeting: Meeting }>> = [
+            const blocks: Array<Block<{ kind: 'item'; item: CalendarItem } | { kind: 'meeting'; meeting: Meeting }>> = [
               ...meetingsOn(day).map(meeting => ({ start: meeting.start, end: meeting.end, payload: { kind: 'meeting' as const, meeting } })),
               ...timed.map(item => ({ start: item.minutes!, end: item.endMinutes ?? Math.min(1440, item.minutes! + 30), payload: { kind: 'item' as const, item } })),
             ]
@@ -1312,12 +1344,12 @@ function TimeGrid({ today, cursor, prefs, itemsByDate, courseById, meetingsOn, o
                   return (
                     <button
                       key={item.id}
-                      className={`tg-item ${item.done ? 'is-done' : ''} ${item.external ? 'is-external' : ''}`}
+                      className={`tg-item ${item.done ? 'is-done' : ''} ${item.external ? 'is-external' : ''} ${item.type === 'Class Note' ? 'is-note' : ''} ${item.milestone ? 'is-milestone' : ''}`}
                       style={{ ...style, '--chip': course?.color ?? '#5f6368' } as React.CSSProperties}
                       onClick={event => { event.stopPropagation(); onOpenItem(item, event.currentTarget) }}
                     >
                       {item.done && <Check className="chip-check" />}
-                      <strong>{item.title}</strong>
+                      <strong>{item.milestone && <Flag className="chip-note" aria-label="Project milestone" />}{item.type === 'Class Note' && <StickyNote className="chip-note" aria-label="Class note" />} {item.title}</strong>
                       <span>{timeLabel(item.minutes!)} · {course?.code}</span>
                     </button>
                   )
@@ -1335,14 +1367,14 @@ function TimeGrid({ today, cursor, prefs, itemsByDate, courseById, meetingsOn, o
   )
 }
 
-function AgendaRow({ item, course, onOpen }: { item: Item; course?: Course; onOpen: (item: Item, el: HTMLElement) => void }) {
+function AgendaRow({ item, course, onOpen }: { item: CalendarItem; course?: Course; onOpen: (item: CalendarItem, el: HTMLElement) => void }) {
   return (
     <button className={`agenda-row ${item.done ? 'is-done' : ''}`} onClick={event => onOpen(item, event.currentTarget)}>
       <span className="agenda-dot" style={{ background: course?.color ?? '#5f6368' }} />
       <span className="agenda-time">{item.minutes === null ? 'All day' : timeLabel(item.minutes)}</span>
-      <span className="agenda-title">{item.title}</span>
+      <span className="agenda-title">{item.milestone && <Flag className="agenda-milestone-icon" aria-label="Project milestone" />}{item.title}</span>
       <span className="agenda-course">{course?.code}</span>
-      <span className="agenda-type">{item.external ? 'Google' : item.type}</span>
+      <span className="agenda-type">{item.milestone ? 'Milestone' : item.external ? 'Google' : item.type}</span>
     </button>
   )
 }
@@ -1592,18 +1624,19 @@ type PopupProps = {
   popup: Popup
   today: Date
   courseById: Map<string, Course>
-  itemsByDate: Map<string, Item[]>
+  itemsByDate: Map<string, CalendarItem[]>
   meetingsOn: (date: Date) => Meeting[]
   onClose: () => void
   onToggleDone: (id: string) => void
+  onToggleMilestone: (projectId: string, milestoneId: string) => void
   onDelete: (id: string) => void
   onEdit: (item: Item) => void
   onEditCourse: (course: Course) => void
-  onOpenItem: (item: Item, el: HTMLElement) => void
+  onOpenItem: (item: CalendarItem, el: HTMLElement) => void
   onOpenDay: (date: Date) => void
 }
 
-function PopupCard({ popup, today, courseById, itemsByDate, meetingsOn, onClose, onToggleDone, onDelete, onEdit, onEditCourse, onOpenItem, onOpenDay }: PopupProps) {
+function PopupCard({ popup, today, courseById, itemsByDate, meetingsOn, onClose, onToggleDone, onToggleMilestone, onDelete, onEdit, onEditCourse, onOpenItem, onOpenDay }: PopupProps) {
   const width = 336
   const left = Math.min(Math.max(12, popup.rect.left - 8), window.innerWidth - width - 12)
   const belowSpace = window.innerHeight - popup.rect.bottom
@@ -1619,8 +1652,8 @@ function PopupCard({ popup, today, courseById, itemsByDate, meetingsOn, onClose,
           <>
             <header className="popup-head">
               <div className="popup-tools">
-                {!item.external && <button className="icon-btn sm" onClick={() => onEdit(item)} aria-label="Edit"><SquarePen /></button>}
-                {!item.external && <button className="icon-btn sm" onClick={() => onDelete(item.id)} aria-label="Delete"><Trash2 /></button>}
+                {!item.external && <button className="icon-btn sm" onClick={() => onEdit(item.project ?? item)} aria-label={item.milestone ? 'Edit project' : 'Edit'}><SquarePen /></button>}
+                {!item.external && !item.milestone && <button className="icon-btn sm" onClick={() => onDelete(item.id)} aria-label="Delete"><Trash2 /></button>}
                 <button className="icon-btn sm" onClick={onClose} aria-label="Close"><X /></button>
               </div>
             </header>
@@ -1633,23 +1666,27 @@ function PopupCard({ popup, today, courseById, itemsByDate, meetingsOn, onClose,
                 </div>
               </div>
               <p className="popup-meta"><BookOpen /> {course ? `${course.code} · ${course.name}` : 'No course'}</p>
+              {item.milestone && <p className="popup-meta"><Flag /> Milestone for {item.project?.title}</p>}
               {item.external
                 ? <p className="popup-meta"><RefreshCw /> Read-only · Synced from Google</p>
-                : <p className="popup-meta"><Clock3 /> {item.done ? 'Completed' : dueLabel(date, today)} · {item.type}</p>}
+                : <p className="popup-meta">{item.type === 'Class Note' ? <StickyNote /> : <Clock3 />} {item.type === 'Class Note' ? 'Class Note' : `${item.done ? 'Completed' : dueLabel(date, today)} · ${item.milestone ? 'Milestone' : item.type}`}</p>}
               {item.location && <p className="popup-meta"><MapPin /> {item.location}</p>}
               {item.type === 'Test' && (item.studyTopics || item.weight || (item.studyTasks?.length ?? 0) > 0) && <div className="popup-details test-summary">
                 {item.studyTopics && <p><strong>Topics</strong> {item.studyTopics}</p>}
                 {item.weight && <p><strong>Weight</strong> {item.weight}</p>}
                 {(item.studyTasks?.length ?? 0) > 0 && <p><strong>Study plan</strong> {item.studyTasks!.filter(task => task.done).length}/{item.studyTasks!.length} complete</p>}
               </div>}
-              {item.type === 'Project' && (() => { const progress = projectProgress(item); return <div className="popup-details project-summary">
+              {item.type === 'Project' && !item.milestone && (() => { const progress = projectProgress(item); return <div className="popup-details project-summary">
                 <div className="progress-label"><strong>Milestones</strong><span>{progress.complete}/{progress.total} complete</span></div>
                 <div className="progress-track"><span style={{ width: `${progress.percent}%` }} /></div>
                 {item.milestones?.slice(0, 4).map(milestone => <p className={milestone.done ? 'is-complete' : ''} key={milestone.id}>{milestone.done ? '✓' : '○'} {milestone.title || 'Untitled milestone'} <span>{milestone.date}</span></p>)}
                 {progress.total === 0 && <p className="detail-empty">Add milestones to track this project.</p>}
               </div> })()}
-              {item.notes && <p className="popup-notes">{item.notes}</p>}
-              {!item.external && <button className={`popup-done ${item.done ? 'is-done' : ''}`} onClick={() => onToggleDone(item.id)}>
+              {item.notes && !item.milestone && <p className="popup-notes">{item.notes}</p>}
+              {item.milestone && item.project && <button className={`popup-done ${item.done ? 'is-done' : ''}`} onClick={() => onToggleMilestone(item.project!.id, item.milestone!.id)}>
+                <Check /> {item.done ? 'Mark milestone as not done' : 'Mark milestone as done'}
+              </button>}
+              {!item.external && !item.milestone && item.type !== 'Class Note' && <button className={`popup-done ${item.done ? 'is-done' : ''}`} onClick={() => onToggleDone(item.id)}>
                 <Check /> {item.done ? 'Mark as not done' : 'Mark as done'}
               </button>}
               {item.external && item.sourceUrl && <a className="popup-source" href={item.sourceUrl} target="_blank" rel="noreferrer">Open in Google Calendar <ExternalLink /></a>}
@@ -1743,7 +1780,7 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
     <Dialog onClose={onClose} scrollable>
       <form onSubmit={submit}>
         <header className="dialog-head">
-          <h2>{state.isNew ? 'Add coursework' : 'Edit coursework'}</h2>
+          <h2>{state.isNew ? (draft.type === 'Class Note' ? 'Add class note' : 'Add coursework') : (draft.type === 'Class Note' ? 'Edit class note' : 'Edit coursework')}</h2>
           <button type="button" className="icon-btn sm" onClick={onClose} aria-label="Close"><X /></button>
         </header>
 
@@ -1752,13 +1789,13 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
             className="title-input"
             autoFocus
             value={draft.title}
-            placeholder="Add a title"
+            placeholder={draft.type === 'Class Note' ? 'Online class, guest speaker…' : 'Add a title'}
             onChange={event => patch({ title: event.target.value })}
           />
 
           <div className="segmented">
             {ITEM_TYPES.map(type => (
-              <button key={type} type="button" className={draft.type === type ? 'is-active' : ''} onClick={() => patch({ type })}>{type}</button>
+              <button key={type} type="button" className={draft.type === type ? 'is-active' : ''} onClick={() => patch({ type, ...(type === 'Class Note' ? { done: false } : {}) })}>{type}</button>
             ))}
           </div>
 
@@ -1769,7 +1806,7 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
 
           <div className="field-row">
             <label className="field">
-              <span>Due date</span>
+              <span>{draft.type === 'Class Note' ? 'Class date' : 'Due date'}</span>
               <DueDatePicker value={draft.date} onChange={date => patch({ date })} />
             </label>
             <label className="field">
@@ -1800,7 +1837,7 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
 
           <label className="field">
             <span>Notes</span>
-            <textarea rows={3} value={draft.notes} placeholder="Chapter 4, submit on Gradescope…" onChange={event => patch({ notes: event.target.value })} />
+            <textarea rows={3} value={draft.notes} placeholder={draft.type === 'Class Note' ? 'Add any details for this class day…' : 'Chapter 4, submit on Gradescope…'} onChange={event => patch({ notes: event.target.value })} />
           </label>
         </div>
 
