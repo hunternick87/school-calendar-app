@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, ExternalLink, Flag, Link2, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, RefreshCw, Search, Settings, ShieldCheck, SquarePen, StickyNote, Trash2, Unplug, UsersRound, X } from 'lucide-react'
+import { BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, ExternalLink, Link2, MapPin, CirclePlus, CircleCheckBig, ListTodo, Menu as MenuIcon, MoreVertical, Plus, RefreshCw, Search, Settings, ShieldCheck, SquarePen, Trash2, Unplug, UsersRound, X } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme, type UserTheme } from '../components/theme-provider'
@@ -1117,14 +1117,12 @@ function EventChip({ item, course, onOpen, showTime = true }: { item: CalendarIt
   const color = course?.color ?? '#5f6368'
   return (
     <button
-      className={`chip ${item.done ? 'is-done' : ''} ${item.type === 'Class Note' ? 'is-note' : ''} ${item.milestone ? 'is-milestone' : ''}`}
+      className={`chip ${item.done ? 'is-done' : ''}`}
       style={{ '--chip': color } as React.CSSProperties}
       title={item.milestone ? `Milestone · ${item.project?.title} · ${item.title}` : `${item.type === 'Class Note' ? 'Class note · ' : ''}${course?.code ?? 'Course'} · ${item.title}`}
       onClick={event => { event.stopPropagation(); onOpen(item, event.currentTarget) }}
     >
       {item.done && <Check className="chip-check" />}
-      {item.milestone && <Flag className="chip-note" aria-label="Project milestone" />}
-      {item.type === 'Class Note' && <StickyNote className="chip-note" aria-label="Class note" />}
       {showTime && item.minutes !== null && <span className="chip-time">{timeLabel(item.minutes)}</span>}
       <span className="chip-title">{item.title}</span>
     </button>
@@ -1344,12 +1342,12 @@ function TimeGrid({ today, cursor, prefs, itemsByDate, courseById, meetingsOn, o
                   return (
                     <button
                       key={item.id}
-                      className={`tg-item ${item.done ? 'is-done' : ''} ${item.external ? 'is-external' : ''} ${item.type === 'Class Note' ? 'is-note' : ''} ${item.milestone ? 'is-milestone' : ''}`}
+                      className={`tg-item ${item.done ? 'is-done' : ''} ${item.external ? 'is-external' : ''}`}
                       style={{ ...style, '--chip': course?.color ?? '#5f6368' } as React.CSSProperties}
                       onClick={event => { event.stopPropagation(); onOpenItem(item, event.currentTarget) }}
                     >
                       {item.done && <Check className="chip-check" />}
-                      <strong>{item.milestone && <Flag className="chip-note" aria-label="Project milestone" />}{item.type === 'Class Note' && <StickyNote className="chip-note" aria-label="Class note" />} {item.title}</strong>
+                      <strong>{item.title}</strong>
                       <span>{timeLabel(item.minutes!)} · {course?.code}</span>
                     </button>
                   )
@@ -1372,7 +1370,7 @@ function AgendaRow({ item, course, onOpen }: { item: CalendarItem; course?: Cour
     <button className={`agenda-row ${item.done ? 'is-done' : ''}`} onClick={event => onOpen(item, event.currentTarget)}>
       <span className="agenda-dot" style={{ background: course?.color ?? '#5f6368' }} />
       <span className="agenda-time">{item.minutes === null ? 'All day' : timeLabel(item.minutes)}</span>
-      <span className="agenda-title">{item.milestone && <Flag className="agenda-milestone-icon" aria-label="Project milestone" />}{item.title}</span>
+      <span className="agenda-title">{item.title}</span>
       <span className="agenda-course">{course?.code}</span>
       <span className="agenda-type">{item.milestone ? 'Milestone' : item.external ? 'Google' : item.type}</span>
     </button>
@@ -1662,14 +1660,13 @@ function PopupCard({ popup, today, courseById, itemsByDate, meetingsOn, onClose,
                 <span className="popup-swatch" style={{ background: course?.color ?? '#5f6368' }} />
                 <div>
                   <h2 className={item.done ? 'is-done' : ''}>{item.title}</h2>
-                  <p>{longDate(date)}{item.minutes === null ? '' : ` · ${timeLabel(item.minutes)}`}</p>
+                  <p>{longDate(date)}{item.minutes === null ? '' : ` · ${timeLabel(item.minutes)}`}{item.milestone ? ` · ${item.project?.title}` : ''}</p>
                 </div>
               </div>
               <p className="popup-meta"><BookOpen /> {course ? `${course.code} · ${course.name}` : 'No course'}</p>
-              {item.milestone && <p className="popup-meta"><Flag /> Milestone for {item.project?.title}</p>}
               {item.external
                 ? <p className="popup-meta"><RefreshCw /> Read-only · Synced from Google</p>
-                : <p className="popup-meta">{item.type === 'Class Note' ? <StickyNote /> : <Clock3 />} {item.type === 'Class Note' ? 'Class Note' : `${item.done ? 'Completed' : dueLabel(date, today)} · ${item.milestone ? 'Milestone' : item.type}`}</p>}
+                : <p className="popup-meta"><Clock3 /> {item.type === 'Class Note' ? 'Class Note' : `${item.done ? 'Completed' : dueLabel(date, today)} · ${item.milestone ? 'Milestone' : item.type}`}</p>}
               {item.location && <p className="popup-meta"><MapPin /> {item.location}</p>}
               {item.type === 'Test' && (item.studyTopics || item.weight || (item.studyTasks?.length ?? 0) > 0) && <div className="popup-details test-summary">
                 {item.studyTopics && <p><strong>Topics</strong> {item.studyTopics}</p>}

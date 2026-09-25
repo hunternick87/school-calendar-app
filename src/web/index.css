@@ -341,12 +341,6 @@ kbd { font-family: inherit; font-size: 11px; color: var(--text-dim) }
 .chip-time { flex: none; color: var(--text-dim); font-size: 10.5px }
 .chip-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .chip-check { width: 12px; height: 12px; flex: none }
-.chip-note { width: 13px; height: 13px; flex: none; opacity: .8 }
-.tg-item .chip-note { width: 12px; height: 12px; vertical-align: -1px }
-.chip.is-note { border-left-style: dashed }
-.tg-item.is-note { border-left-style: dashed }
-.chip.is-milestone { border-left-style: dotted }
-.tg-item.is-milestone { border-left-style: dotted }
 .chip.is-done { opacity: .5 }
 .chip.is-done .chip-title { text-decoration: line-through }
 
@@ -450,7 +444,6 @@ kbd { font-family: inherit; font-size: 11px; color: var(--text-dim) }
 .agenda-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
 .agenda-course, .agenda-type { flex: none; font-size: 11px; color: var(--text-faint) }
 .agenda-row.is-done .agenda-title { text-decoration: line-through; color: var(--text-faint) }
-.agenda-milestone-icon { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; color: var(--text-dim) }
 .agenda-classes { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px 2px }
 .agenda-class {
   padding: 3px 9px; border-radius: 12px;
