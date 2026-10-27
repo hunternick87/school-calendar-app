@@ -85,12 +85,17 @@ api.put('/planner', async (c) => {
   return c.json({ ok: true, updatedAt: now.toISOString() })
 })
 
+// Only class meetings and semester dates are shared; coursework stays private.
 function classScheduleFrom(data: string | null | undefined) {
   try {
-    const parsed = JSON.parse(data ?? '{}') as { courses?: unknown }
-    return Array.isArray(parsed.courses) ? parsed.courses : []
+    const parsed = JSON.parse(data ?? '{}') as { courses?: unknown; prefs?: { semesters?: unknown; weekStart?: unknown } }
+    return {
+      courses: Array.isArray(parsed.courses) ? parsed.courses : [],
+      semesters: Array.isArray(parsed.prefs?.semesters) ? parsed.prefs.semesters : [],
+      weekStart: typeof parsed.prefs?.weekStart === 'number' ? parsed.prefs.weekStart : 0,
+    }
   } catch {
-    return []
+    return { courses: [], semesters: [], weekStart: 0 }
   }
 }
 
@@ -113,7 +118,7 @@ api.get('/class-schedules', async (c) => {
   }
 
   return c.json({
-    incoming: incomingRows.map(row => ({ userId: row.ownerId, name: nameOf(row.ownerId), courses: classScheduleFrom(plannerByUserId.get(row.ownerId)?.data) })),
+    incoming: incomingRows.map(row => ({ userId: row.ownerId, name: nameOf(row.ownerId), ...classScheduleFrom(plannerByUserId.get(row.ownerId)?.data) })),
     outgoing: outgoingRows.map(row => ({ userId: row.viewerId, name: nameOf(row.viewerId) })),
   })
 })

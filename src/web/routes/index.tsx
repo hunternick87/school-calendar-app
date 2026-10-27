@@ -33,6 +33,7 @@ type Course = {
   name: string
   color: string
   meetings: CourseMeeting[]
+  semesterId?: string
   external?: boolean
 }
 
@@ -65,10 +66,16 @@ type GoogleEventPayload = { id: string; summary?: string; description?: string; 
 
 type Meeting = { course: Course; session: CourseMeeting; date: Date; start: number; end: number }
 type SemesterBreak = { id: string; name: string; start: string; end: string }
-type Prefs = { weekStart: number; weekends: boolean; semesterStart: string; teachingWeeks: number; finalsWeeks: number; breaks: SemesterBreak[] }
+// A semester runs from the week containing `start` through its teaching and
+// finals weeks. Courses belong to exactly one semester.
+type Semester = { id: string; name: string; start: string; teachingWeeks: number; finalsWeeks: number }
+// The single-semester fields are only read from older saved planners, which
+// are migrated into `semesters` as they load.
+type LegacyPrefs = { semesterStart?: string; teachingWeeks?: number; finalsWeeks?: number }
+type Prefs = { weekStart: number; weekends: boolean; semesters: Semester[]; breaks: SemesterBreak[] }
 type ManualSchedule = { id: string; name: string; courses: Course[] }
 type PlannerSnapshot = { courses: Course[]; items: Item[]; prefs: Prefs; manualSchedules?: ManualSchedule[] }
-type SharedSchedule = { userId: string; name: string; courses: Course[] }
+type SharedSchedule = { userId: string; name: string; courses: Course[]; semesters?: Semester[]; weekStart?: number }
 type SharedRecipient = { userId: string; name: string }
 
 type GoogleCalendarData = { calendars: GoogleCalendarSummary[]; events: GoogleEventPayload[] }
@@ -115,6 +122,61 @@ function normalizeItem(item: Item): Item {
   if (item.type === 'Test') return { ...item, studyTopics: item.studyTopics ?? '', studyTasks: item.studyTasks ?? [], weight: item.weight ?? '' }
   if (item.type === 'Project') return { ...item, startDate: item.startDate ?? '', milestones: item.milestones ?? [] }
   return item
+}
+
+/* ---------- semesters ---------- */
+
+// Planners saved before multiple semesters existed migrate into this id, so
+// their courses and the semester they belong to always line up.
+const DEFAULT_SEMESTER_ID = 'semester-default'
+
+function semesterName(start: string) {
+  const date = parseISO(start)
+  const season = date.getMonth() >= 6 ? 'Fall' : date.getMonth() >= 4 ? 'Summer' : 'Spring'
+  return `${season} ${date.getFullYear()}`
+}
+
+function newSemester(start: string): Semester {
+  return { id: `semester-${Date.now()}`, name: semesterName(start), start, teachingWeeks: 15, finalsWeeks: 1 }
+}
+
+// Classes meet from the semester's first day through the end of its final week.
+function semesterRange(semester: Semester, weekStart: number) {
+  const firstWeek = startOfWeek(parseISO(semester.start), weekStart)
+  const weeks = Math.max(1, semester.teachingWeeks) + Math.max(0, semester.finalsWeeks)
+  return { start: semester.start, firstWeek: isoOf(firstWeek), end: isoOf(addDays(firstWeek, (weeks * 7) - 1)) }
+}
+
+const sortedSemesters = (semesters: Semester[]) => [...semesters].sort((a, b) => a.start.localeCompare(b.start))
+
+function semesterOn(iso: string, semesters: Semester[], weekStart: number) {
+  return sortedSemesters(semesters).find(semester => {
+    const range = semesterRange(semester, weekStart)
+    return iso >= range.start && iso <= range.end
+  })
+}
+
+// The semester in progress, or once it ends, the next one. After the last
+// semester finishes it stays current so the planner never goes empty.
+function currentSemester(prefs: Prefs, today: Date) {
+  const iso = isoOf(today)
+  const sorted = sortedSemesters(prefs.semesters)
+  return semesterOn(iso, sorted, prefs.weekStart)
+    ?? sorted.find(semester => semester.start > iso)
+    ?? sorted[sorted.length - 1]
+}
+
+function semesterStatus(semester: Semester, current: Semester | undefined, today: Date, weekStart: number) {
+  if (semester.id === current?.id) return 'Current'
+  return semesterRange(semester, weekStart).end < isoOf(today) ? 'Past' : 'Upcoming'
+}
+
+function normalizePrefs(current: Prefs, stored: Partial<Prefs> & LegacyPrefs): Prefs {
+  const { semesterStart, teachingWeeks, finalsWeeks, ...rest } = stored
+  const merged = { ...current, ...rest }
+  if (Array.isArray(stored.semesters) && stored.semesters.length > 0) return merged
+  const start = semesterStart ?? current.semesters[0]?.start ?? isoOf(new Date())
+  return { ...merged, semesters: [{ id: DEFAULT_SEMESTER_ID, name: semesterName(start), start, teachingWeeks: teachingWeeks ?? 15, finalsWeeks: finalsWeeks ?? 1 }] }
 }
 
 function projectProgress(item: Item) {
@@ -184,7 +246,8 @@ function Home() {
   const [showClasses, setShowClasses] = useState(true)
   const [showDone, setShowDone] = useState(true)
   const [showSemesterWeeks, setShowSemesterWeeks] = useState(true)
-  const [prefs, setPrefs] = useState<Prefs>({ weekStart: 0, weekends: true, semesterStart: serverTodayIso, teachingWeeks: 15, finalsWeeks: 1, breaks: [] })
+  const [prefs, setPrefs] = useState<Prefs>({ weekStart: 0, weekends: true, semesters: [{ id: DEFAULT_SEMESTER_ID, name: semesterName(serverTodayIso), start: serverTodayIso, teachingWeeks: 15, finalsWeeks: 1 }], breaks: [] })
+  const [boardSemesterId, setBoardSemesterId] = useState<string | null>(null)
 
   const [mode, setMode] = useState<'calendar' | 'tasks'>('calendar')
   const [view, setView] = useState<View>('month')
@@ -247,7 +310,11 @@ function Home() {
     setTodayIso(localTodayIso)
     // Correct the untouched first-run semester default too, without changing
     // an actual semester date the user has configured.
-    setPrefs(current => current.semesterStart === serverTodayIso ? { ...current, semesterStart: localTodayIso } : current)
+    setPrefs(current => {
+      const [only] = current.semesters
+      if (current.semesters.length !== 1 || only!.id !== DEFAULT_SEMESTER_ID || only!.start !== serverTodayIso) return current
+      return { ...current, semesters: [{ ...only!, start: localTodayIso, name: semesterName(localTodayIso) }] }
+    })
   }, [serverTodayIso])
 
   // The sidebar is useful as a persistent rail on larger screens, but it
@@ -269,7 +336,7 @@ function Home() {
       const storedManualSchedules = localStorage.getItem('studio-schedule:manual-schedules')
       if (storedCourses) setCourses((JSON.parse(storedCourses) as Array<Course & { days?: number[]; room?: string; start?: number; end?: number }>).map(normalizeCourse))
       if (storedItems) setItems((JSON.parse(storedItems) as Item[]).map(normalizeItem))
-      if (storedPrefs) setPrefs(current => ({ ...current, ...JSON.parse(storedPrefs) as Partial<Prefs> }))
+      if (storedPrefs) setPrefs(current => normalizePrefs(current, JSON.parse(storedPrefs) as Partial<Prefs> & LegacyPrefs))
       if (storedManualSchedules) setManualSchedules(JSON.parse(storedManualSchedules) as ManualSchedule[])
     } catch { /* A corrupt local value should never stop the planner from opening. */ }
     setStorageReady(true)
@@ -304,7 +371,7 @@ function Home() {
     if (plannerQuery.data.data) {
       setCourses(plannerQuery.data.data.courses.map(normalizeCourse))
       setItems(plannerQuery.data.data.items.map(normalizeItem))
-      setPrefs(current => ({ ...current, ...plannerQuery.data!.data!.prefs }))
+      setPrefs(current => normalizePrefs(current, plannerQuery.data!.data!.prefs as Partial<Prefs> & LegacyPrefs))
       setManualSchedules(plannerQuery.data.data.manualSchedules ?? [])
       setSyncState('saved')
     } else {
@@ -365,6 +432,19 @@ function Home() {
 
   const courseById = useMemo(() => new Map([...courses, ...googleCourses].map(course => [course.id, course])), [courses, googleCourses])
 
+  // The sidebar and task board follow the current semester; the calendar
+  // itself keeps coursework from every semester.
+  const semester = useMemo(() => currentSemester(prefs, today), [prefs, today])
+  const semesterCourses = useMemo(() => courses.filter(course => course.semesterId === semester?.id), [courses, semester])
+  const boardSemester = prefs.semesters.find(entry => entry.id === boardSemesterId) ?? semester
+
+  // Coursework dated inside a semester is offered that semester's courses;
+  // anything outside every semester falls back to the current one.
+  function semesterIdFor(iso: string) {
+    return (semesterOn(iso, prefs.semesters, prefs.weekStart) ?? semester)?.id
+  }
+  const coursesFor = (iso: string) => courses.filter(course => course.semesterId === semesterIdFor(iso))
+
   const visibleItems = useMemo(
     () => items.filter(item => !hiddenCourses.includes(item.courseId) && !hiddenTypes.includes(item.type) && (item.type === 'Class Note' || showDone || !item.done)),
     [items, hiddenCourses, hiddenTypes, showDone],
@@ -402,13 +482,24 @@ function Home() {
 
   function meetingsOn(date: Date): Meeting[] {
     if (!showClasses) return []
+    const iso = isoOf(date)
+    // Only the semester these dates fall in has class meetings, and none meet
+    // during an academic break.
+    const activeSemesterId = semesterOn(iso, prefs.semesters, prefs.weekStart)?.id
+    const ownCourses = activeSemesterId && !breakOn(date, prefs) ? courses.filter(course => course.semesterId === activeSemesterId) : []
     const comparisonCourses = sharedSchedules
       .filter(schedule => shownFriends.includes(schedule.userId))
-      .flatMap(schedule => schedule.courses.map(course => ({ ...course, id: `shared-${schedule.userId}-${course.id}`, code: `${course.code} · ${schedule.name}`, external: true })))
+      .flatMap(schedule => {
+        // Older shared planners have no semesters; their classes always show.
+        const friendSemesterId = schedule.semesters?.length ? semesterOn(iso, schedule.semesters, schedule.weekStart ?? 0)?.id : undefined
+        return schedule.courses
+          .filter(course => !schedule.semesters?.length || (course.semesterId ?? DEFAULT_SEMESTER_ID) === friendSemesterId)
+          .map(course => ({ ...course, id: `shared-${schedule.userId}-${course.id}`, code: `${course.code} · ${schedule.name}`, external: true }))
+      })
     const manualComparisonCourses = manualSchedules
       .filter(schedule => shownFriends.includes(`manual-${schedule.id}`))
       .flatMap(schedule => schedule.courses.map(course => ({ ...course, id: `manual-${schedule.id}-${course.id}`, code: `${course.code} · ${schedule.name}`, external: true })))
-    return [...courses, ...comparisonCourses, ...manualComparisonCourses]
+    return [...ownCourses, ...comparisonCourses, ...manualComparisonCourses]
       .filter(course => !hiddenCourses.includes(course.id))
       .flatMap(course => course.meetings
         .filter(session => session.day === date.getDay())
@@ -456,12 +547,12 @@ function Home() {
   function openCreate(date: Date, minutes: number | null, type: ItemType = 'Assignment', courseId?: string) {
     setPopup(null)
     if (courseId === undefined && courses.length === 0) {
-      setCourseDraft({ isNew: true, draft: newCourse(0) })
+      setCourseDraft({ isNew: true, draft: newCourse(0, semester?.id) })
       return
     }
     setEditor({
       isNew: true,
-      draft: { id: `item-${Date.now()}`, title: '', courseId: courseId ?? courses[0]?.id ?? '', date: isoOf(date), minutes, type, done: false, notes: '' },
+      draft: { id: `item-${Date.now()}`, title: '', courseId: courseId ?? coursesFor(isoOf(date))[0]?.id ?? '', date: isoOf(date), minutes, type, done: false, notes: '' },
     })
   }
 
@@ -581,7 +672,7 @@ function Home() {
           <div className="sidebar-inner">
             <CreateButton
               onCreate={type => openCreate(cursor, type === 'Test' ? 780 : null, type)}
-              onCourse={() => setCourseDraft({ isNew: true, draft: newCourse(courses.length) })}
+              onCourse={() => setCourseDraft({ isNew: true, draft: newCourse(semesterCourses.length, semester?.id) })}
             />
 
             <MiniCalendar
@@ -595,14 +686,14 @@ function Home() {
             />
 
             <CourseList
-              courses={courses}
+              courses={semesterCourses}
               items={items}
               hidden={hiddenCourses}
               onToggle={id => setHiddenCourses(current => current.includes(id) ? current.filter(entry => entry !== id) : [...current, id])}
               onOnly={id => setHiddenCourses(courses.filter(course => course.id !== id).map(course => course.id))}
               onAll={() => setHiddenCourses([])}
               onEdit={course => setCourseDraft({ isNew: false, draft: course })}
-              onAdd={() => setCourseDraft({ isNew: true, draft: newCourse(courses.length) })}
+              onAdd={() => setCourseDraft({ isNew: true, draft: newCourse(semesterCourses.length, semester?.id) })}
             />
 
             <FilterList
@@ -616,7 +707,7 @@ function Home() {
               onSemesterWeeks={() => setShowSemesterWeeks(value => !value)}
             />
 
-            <TermFooter today={today} items={items} prefs={prefs} />
+            <TermFooter today={today} items={items} prefs={prefs} semester={semester} />
           </div>
         </aside>
 
@@ -633,13 +724,20 @@ function Home() {
             : mode === 'tasks'
               ? <TaskBoard
                 today={today}
-                courses={courses.filter(course => !hiddenCourses.includes(course.id))}
-                items={visibleItems.filter(item => item.type !== 'Class Note')}
-                onAdd={courseId => openCreate(today, null, 'Assignment', courseId)}
+                semesters={sortedSemesters(prefs.semesters)}
+                semester={boardSemester}
+                currentSemester={semester}
+                weekStart={prefs.weekStart}
+                onSemester={id => setBoardSemesterId(id === semester?.id ? null : id)}
+                courses={courses.filter(course => course.semesterId === boardSemester?.id && !hiddenCourses.includes(course.id))}
+                // Coursework follows its course's semester; work without a
+                // course lands in the semester its due date falls in.
+                items={visibleItems.filter(item => item.type !== 'Class Note' && (courseById.get(item.courseId)?.semesterId ?? semesterIdFor(item.date)) === boardSemester?.id)}
+                onAdd={courseId => openCreate(boardSemester && semesterIdFor(todayIso) !== boardSemester.id ? parseISO(boardSemester.start) : today, null, 'Assignment', courseId)}
                 onToggle={toggleDone}
                 onOpen={item => setEditor({ isNew: false, draft: item })}
                 onCourseSettings={course => setCourseDraft({ isNew: false, draft: course })}
-                onAddCourse={() => setCourseDraft({ isNew: true, draft: newCourse(courses.length) })}
+                onAddCourse={() => setCourseDraft({ isNew: true, draft: newCourse(courses.filter(course => course.semesterId === boardSemester?.id).length, boardSemester?.id) })}
               />
               : view === 'month' ? <MonthView {...calendarProps} />
               : view === 'schedule' ? <ScheduleView {...calendarProps} />
@@ -701,6 +799,7 @@ function Home() {
           key={editor.draft.id}
           state={editor}
           courses={courses}
+          semesterIdFor={semesterIdFor}
           onClose={() => setEditor(null)}
           onSave={saveItem}
           onDelete={deleteItem}
@@ -711,6 +810,7 @@ function Home() {
         <CourseDialog
           key={courseDraft.draft.id}
           state={courseDraft}
+          semesters={sortedSemesters(prefs.semesters)}
           onClose={() => setCourseDraft(null)}
           onSave={saveCourse}
           onDelete={deleteCourse}
@@ -726,7 +826,7 @@ function Home() {
       />}
       {manualPersonOpen && <ManualPersonDialog onClose={() => setManualPersonOpen(false)} onSave={name => { const scheduleId = `manual-${Date.now()}`; setManualSchedules(current => [...current, { id: scheduleId, name, courses: [] }]); setManualPersonOpen(false); setManualCourseDraft({ scheduleId, state: { isNew: true, draft: newCourse(manualSchedules.flatMap(schedule => schedule.courses).length) } }) }} />}
 
-      {settingsOpen && <SettingsDialog prefs={prefs} onPrefs={setPrefs} onGoogleChanged={() => void queryClient.invalidateQueries({ queryKey: ['google-calendar-events', sessionData?.user?.id] })} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsDialog today={today} prefs={prefs} courses={courses} currentSemester={semester} onPrefs={setPrefs} onGoogleChanged={() => void queryClient.invalidateQueries({ queryKey: ['google-calendar-events', sessionData?.user?.id] })} onClose={() => setSettingsOpen(false)} />}
       {!sessionData?.user && <AccountDialog required onClose={() => undefined} />}
       {accountOpen && sessionData?.user && <AccountDialog onClose={() => setAccountOpen(false)} />}
     </div>
@@ -739,13 +839,14 @@ function shiftMonth(date: Date, direction: number) {
   return new Date(anchor.getFullYear(), anchor.getMonth(), Math.min(date.getDate(), lastDay))
 }
 
-function newCourse(index: number): Course {
+function newCourse(index: number, semesterId?: string): Course {
   return {
     id: `course-${Date.now()}`,
     code: '',
     name: '',
     color: PALETTE[index % PALETTE.length]!,
     meetings: [],
+    ...(semesterId ? { semesterId } : {}),
   }
 }
 
@@ -754,9 +855,11 @@ function newMeeting(): CourseMeeting {
 }
 
 function normalizeCourse(course: Course & { days?: number[]; room?: string; start?: number; end?: number }): Course {
-  if (Array.isArray(course.meetings)) return course
+  const semesterId = course.semesterId ?? DEFAULT_SEMESTER_ID
+  if (Array.isArray(course.meetings)) return { ...course, semesterId }
   return {
     ...course,
+    semesterId,
     meetings: (course.days ?? []).map((day, index) => ({
       id: `legacy-${course.id}-${index}`,
       day,
@@ -1084,19 +1187,20 @@ function breakOn(date: Date, prefs: Prefs) {
   return prefs.breaks.find(entry => iso >= entry.start && iso <= entry.end)
 }
 
-function termInfo(today: Date, prefs: Prefs) {
-  const start = parseISO(prefs.semesterStart)
+function termInfo(today: Date, prefs: Prefs, semester: Semester) {
+  const start = parseISO(semester.start)
   const rawWeek = Math.floor(daysBetween(startOfWeek(start, prefs.weekStart), today) / 7) + 1
-  const regularWeeks = Math.max(1, prefs.teachingWeeks)
-  const finalsWeeks = Math.max(0, prefs.finalsWeeks)
+  const regularWeeks = Math.max(1, semester.teachingWeeks)
+  const finalsWeeks = Math.max(0, semester.finalsWeeks)
   const finalWeek = rawWeek - regularWeeks
   const currentBreak = breakOn(today, prefs)
-  const status = currentBreak?.name || (rawWeek < 1 ? 'Before week 1' : rawWeek <= regularWeeks ? `Week ${rawWeek} of ${regularWeeks}` : finalWeek <= finalsWeeks ? `Finals week${finalsWeeks > 1 ? ` ${finalWeek}` : ''}` : 'Semester complete')
-  return { label: `${start.getMonth() >= 6 ? 'Fall' : 'Spring'} ${start.getFullYear()}`, status, progress: Math.min(100, Math.max(0, (rawWeek / Math.max(1, regularWeeks + finalsWeeks)) * 100)) }
+  const status = currentBreak?.name || (isoOf(today) < semester.start ? `Starts ${MONTHS[start.getMonth()]!.slice(0, 3)} ${start.getDate()}` : rawWeek <= regularWeeks ? `Week ${rawWeek} of ${regularWeeks}` : finalWeek <= finalsWeeks ? `Finals week${finalsWeeks > 1 ? ` ${finalWeek}` : ''}` : 'Semester complete')
+  return { label: semester.name || semesterName(semester.start), status, progress: Math.min(100, Math.max(0, (rawWeek / Math.max(1, regularWeeks + finalsWeeks)) * 100)) }
 }
 
-function TermFooter({ today, items, prefs }: { today: Date; items: Item[]; prefs: Prefs }) {
-  const term = termInfo(today, prefs)
+function TermFooter({ today, items, prefs, semester }: { today: Date; items: Item[]; prefs: Prefs; semester?: Semester }) {
+  if (!semester) return null
+  const term = termInfo(today, prefs, semester)
   const openItems = items.filter(item => item.type !== 'Class Note' && !item.done && item.date >= isoOf(today)).length
 
   return (
@@ -1130,12 +1234,15 @@ function EventChip({ item, course, onOpen, showTime = true }: { item: CalendarIt
 }
 
 function semesterWeekLabel(day: Date, prefs: Prefs) {
-  const firstWeek = startOfWeek(parseISO(prefs.semesterStart), prefs.weekStart)
-  const week = Math.floor(daysBetween(firstWeek, day) / 7) + 1
-  if (week < 1) return null
-  if (week <= prefs.teachingWeeks) return `Week ${week}`
-  const finalWeek = week - prefs.teachingWeeks
-  return finalWeek <= prefs.finalsWeeks ? (prefs.finalsWeeks === 1 ? 'Finals week' : `Finals week ${finalWeek}`) : null
+  for (const semester of sortedSemesters(prefs.semesters)) {
+    const week = Math.floor(daysBetween(parseISO(semesterRange(semester, prefs.weekStart).firstWeek), day) / 7) + 1
+    if (week < 1) continue
+    // The first week names the semester so back-to-back terms stay distinct.
+    if (week <= semester.teachingWeeks) return week === 1 ? `${semester.name || semesterName(semester.start)} · Week 1` : `Week ${week}`
+    const finalWeek = week - semester.teachingWeeks
+    if (finalWeek <= semester.finalsWeeks) return semester.finalsWeeks === 1 ? 'Finals week' : `Finals week ${finalWeek}`
+  }
+  return null
 }
 
 function MonthView({ today, cursor, prefs, itemsByDate, courseById, onCreate, onOpenItem, onOpenDay, onPickDay, onShift, showSemesterWeeks }: CalendarProps) {
@@ -1483,6 +1590,11 @@ function taskHeading(date: Date, today: Date) {
 
 type TaskBoardProps = {
   today: Date
+  semesters: Semester[]
+  semester?: Semester
+  currentSemester?: Semester
+  weekStart: number
+  onSemester: (id: string) => void
   courses: Course[]
   items: Item[]
   onAdd: (courseId: string) => void
@@ -1492,28 +1604,43 @@ type TaskBoardProps = {
   onAddCourse: () => void
 }
 
-function TaskBoard({ today, courses, items, onAdd, onToggle, onOpen, onCourseSettings, onAddCourse }: TaskBoardProps) {
+function TaskBoard({ today, semesters, semester, currentSemester, weekStart, onSemester, courses, items, onAdd, onToggle, onOpen, onCourseSettings, onAddCourse }: TaskBoardProps) {
   const courseIds = courses.map(course => course.id)
   const columns: Column[] = [
     ...courses.map(course => ({ id: course.id, title: course.code, color: course.color, course })),
     { id: '', title: 'Other', color: '#9aa0a6' },
   ]
+  const status = semester ? semesterStatus(semester, currentSemester, today, weekStart) : 'Current'
 
   return (
-    <div className="board">
-      {columns.map(column => (
-        <TaskColumn
-          key={column.id || 'other'}
-          today={today}
-          column={column}
-          items={items.filter(item => column.id ? item.courseId === column.id : !courseIds.includes(item.courseId))}
-          onAdd={onAdd}
-          onToggle={onToggle}
-          onOpen={onOpen}
-          onCourseSettings={onCourseSettings}
-        />
-      ))}
-      <button className="board-new" onClick={onAddCourse}><Plus /> New course</button>
+    <div className="board-wrap">
+      {semesters.length > 1 && semester && (
+        <div className="board-bar">
+          <ChoicePicker
+            compact
+            value={semester.id}
+            options={semesters.map(entry => ({ value: entry.id, label: `${entry.name || semesterName(entry.start)} · ${semesterStatus(entry, currentSemester, today, weekStart)}` }))}
+            onChange={onSemester}
+          />
+          {status !== 'Current' && <span className="board-note">{status === 'Past' ? 'Past semester — hidden from your sidebar.' : 'Upcoming — these courses join your sidebar when the semester starts.'}</span>}
+          {status !== 'Current' && currentSemester && <button type="button" className="text-button" onClick={() => onSemester(currentSemester.id)}>Back to current</button>}
+        </div>
+      )}
+      <div className="board">
+        {columns.map(column => (
+          <TaskColumn
+            key={column.id || 'other'}
+            today={today}
+            column={column}
+            items={items.filter(item => column.id ? item.courseId === column.id : !courseIds.includes(item.courseId))}
+            onAdd={onAdd}
+            onToggle={onToggle}
+            onOpen={onOpen}
+            onCourseSettings={onCourseSettings}
+          />
+        ))}
+        <button className="board-new" onClick={onAddCourse}><Plus /> New course</button>
+      </div>
     </div>
   )
 }
@@ -1753,13 +1880,16 @@ function Dialog({ children, onClose, wide = false, floating = false, scrollable 
 type ItemDialogProps = {
   state: { draft: Item; isNew: boolean }
   courses: Course[]
+  semesterIdFor: (iso: string) => string | undefined
   onClose: () => void
   onSave: (draft: Item, isNew: boolean) => void
   onDelete: (id: string) => void
 }
 
-function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogProps) {
+function ItemDialog({ state, courses, semesterIdFor, onClose, onSave, onDelete }: ItemDialogProps) {
   const [draft, setDraft] = useState(state.draft)
+  // Only the due date's semester is offered, plus whatever course is already chosen.
+  const courseChoices = courses.filter(course => course.semesterId === semesterIdFor(draft.date) || course.id === draft.courseId)
   const allDay = draft.minutes === null
   const patch = (values: Partial<Item>) => setDraft(current => ({ ...current, ...values }))
   const studyTasks = draft.studyTasks ?? []
@@ -1798,7 +1928,7 @@ function ItemDialog({ state, courses, onClose, onSave, onDelete }: ItemDialogPro
 
           <label className="field">
             <span>Course</span>
-            <ChoicePicker value={draft.courseId} options={[...courses.map(course => ({ value: course.id, label: `${course.code} · ${course.name}` })), { value: '', label: 'No course' }]} onChange={courseId => patch({ courseId })} />
+            <ChoicePicker value={draft.courseId} options={[...courseChoices.map(course => ({ value: course.id, label: `${course.code} · ${course.name}` })), { value: '', label: 'No course' }]} onChange={courseId => patch({ courseId })} />
           </label>
 
           <div className="field-row">
@@ -1880,12 +2010,14 @@ function MilestoneList({ milestones, onChange, onAdd }: { milestones: Milestone[
 
 type CourseDialogProps = {
   state: { draft: Course; isNew: boolean }
+  // Omitted for friends' manually entered schedules, which have no semesters.
+  semesters?: Semester[]
   onClose: () => void
   onSave: (draft: Course, isNew: boolean) => void
   onDelete: (id: string) => void
 }
 
-function CourseDialog({ state, onClose, onSave, onDelete }: CourseDialogProps) {
+function CourseDialog({ state, semesters, onClose, onSave, onDelete }: CourseDialogProps) {
   const [draft, setDraft] = useState(state.draft)
   const patch = (values: Partial<Course>) => setDraft(current => ({ ...current, ...values }))
   const patchMeeting = (id: string, values: Partial<CourseMeeting>) => patch({ meetings: draft.meetings.map(meeting => meeting.id === id ? { ...meeting, ...values } : meeting) })
@@ -1918,6 +2050,13 @@ function CourseDialog({ state, onClose, onSave, onDelete }: CourseDialogProps) {
             <span>Course name</span>
             <input value={draft.name} placeholder="Course title" onChange={event => patch({ name: event.target.value })} />
           </label>
+
+          {semesters && semesters.length > 1 && (
+            <label className="field">
+              <span>Semester</span>
+              <ChoicePicker value={draft.semesterId ?? ''} options={semesters.map(semester => ({ value: semester.id, label: semester.name || semesterName(semester.start) }))} onChange={semesterId => patch({ semesterId })} />
+            </label>
+          )}
 
           <div className="field">
             <span>Color</span>
@@ -2262,11 +2401,31 @@ function GoogleCalendarSettings({ onChanged }: { onChanged: () => void }) {
   </section>
 }
 
-function SettingsDialog({ prefs, onPrefs, onGoogleChanged, onClose }: { prefs: Prefs; onPrefs: (prefs: Prefs) => void; onGoogleChanged: () => void; onClose: () => void }) {
+type SettingsDialogProps = {
+  today: Date
+  prefs: Prefs
+  courses: Course[]
+  currentSemester?: Semester
+  onPrefs: (prefs: Prefs) => void
+  onGoogleChanged: () => void
+  onClose: () => void
+}
+
+function SettingsDialog({ today, prefs, courses, currentSemester, onPrefs, onGoogleChanged, onClose }: SettingsDialogProps) {
   const { userTheme, setTheme } = useTheme()
   const themes: UserTheme[] = ['light', 'dark', 'system']
+  const breakStart = currentSemester?.start ?? isoOf(today)
   const patchBreak = (id: string, values: Partial<SemesterBreak>) => onPrefs({ ...prefs, breaks: prefs.breaks.map(entry => entry.id === id ? { ...entry, ...values } : entry) })
-  const addBreak = () => onPrefs({ ...prefs, breaks: [...prefs.breaks, { id: `break-${Date.now()}`, name: 'Break', start: prefs.semesterStart, end: prefs.semesterStart }] })
+  const addBreak = () => onPrefs({ ...prefs, breaks: [...prefs.breaks, { id: `break-${Date.now()}`, name: 'Break', start: breakStart, end: breakStart }] })
+  const semesters = sortedSemesters(prefs.semesters)
+  const patchSemester = (id: string, values: Partial<Semester>) => onPrefs({ ...prefs, semesters: prefs.semesters.map(entry => entry.id === id ? { ...entry, ...values } : entry) })
+  // A new semester starts the day after the latest one ends; adjust from there.
+  const addSemester = () => {
+    const last = semesters[semesters.length - 1]
+    const start = last ? isoOf(addDays(parseISO(semesterRange(last, prefs.weekStart).end), 1)) : isoOf(today)
+    onPrefs({ ...prefs, semesters: [...prefs.semesters, newSemester(start)] })
+  }
+  const shortDate = (iso: string) => { const date = parseISO(iso); return `${MONTHS[date.getMonth()]!.slice(0, 3)} ${date.getDate()}, ${date.getFullYear()}` }
 
   return (
     <Dialog onClose={onClose} scrollable>
@@ -2306,15 +2465,31 @@ function SettingsDialog({ prefs, onPrefs, onGoogleChanged, onClose }: { prefs: P
         </label>
 
         <div className="field semester-settings">
-          <span>Semester weeks</span>
-          <p>Set when week 1 begins. The app will switch to finals week after your teaching weeks end.</p>
-          <label className="field">
-            <span>First day of week 1</span>
-            <DueDatePicker value={prefs.semesterStart} onChange={semesterStart => onPrefs({ ...prefs, semesterStart })} />
-          </label>
-          <div className="field-row">
-            <label className="field"><span>Teaching weeks</span><input type="number" min="1" max="30" value={prefs.teachingWeeks} onChange={event => onPrefs({ ...prefs, teachingWeeks: Math.max(1, Number(event.target.value) || 1) })} /></label>
-            <label className="field"><span>Finals weeks</span><input type="number" min="0" max="4" value={prefs.finalsWeeks} onChange={event => onPrefs({ ...prefs, finalsWeeks: Math.max(0, Number(event.target.value) || 0) })} /></label>
+          <div className="meetings-heading"><span>Semesters</span><button type="button" className="text-button" onClick={addSemester}><Plus /> Add semester</button></div>
+          <p>Classes only meet inside a semester's dates. Your sidebar and tasks follow the current semester and switch to the next one when it ends.</p>
+          <div className="semester-list">
+            {semesters.map(entry => {
+              const courseCount = courses.filter(course => course.semesterId === entry.id).length
+              const status = semesterStatus(entry, currentSemester, today, prefs.weekStart)
+              const removable = semesters.length > 1 && courseCount === 0
+              return <div className="semester-editor" key={entry.id}>
+                <div className="semester-editor-head">
+                  <input value={entry.name} placeholder={semesterName(entry.start)} aria-label="Semester name" onChange={event => patchSemester(entry.id, { name: event.target.value })} />
+                  <span className={`semester-tag is-${status.toLowerCase()}`}>{status}</span>
+                  <button type="button" className="remove-meeting" disabled={!removable} aria-label="Remove semester" title={removable ? 'Remove semester' : courseCount > 0 ? "Move or delete this semester's courses first" : 'You need at least one semester'} onClick={() => onPrefs({ ...prefs, semesters: prefs.semesters.filter(item => item.id !== entry.id) })}><Trash2 /></button>
+                </div>
+                <label className="field">
+                  <span>First day of classes</span>
+                  {/* An untouched auto name follows the start date, e.g. Fall → Spring. */}
+                  <DueDatePicker value={entry.start} onChange={start => patchSemester(entry.id, { start, ...(entry.name === semesterName(entry.start) ? { name: semesterName(start) } : {}) })} />
+                </label>
+                <div className="field-row">
+                  <label className="field"><span>Teaching weeks</span><input type="number" min="1" max="30" value={entry.teachingWeeks} onChange={event => patchSemester(entry.id, { teachingWeeks: Math.max(1, Number(event.target.value) || 1) })} /></label>
+                  <label className="field"><span>Finals weeks</span><input type="number" min="0" max="4" value={entry.finalsWeeks} onChange={event => patchSemester(entry.id, { finalsWeeks: Math.max(0, Number(event.target.value) || 0) })} /></label>
+                </div>
+                <p className="semester-meta">Ends {shortDate(semesterRange(entry, prefs.weekStart).end)} · {courseCount} {courseCount === 1 ? 'course' : 'courses'}</p>
+              </div>
+            })}
           </div>
         </div>
 
